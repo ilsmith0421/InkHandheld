@@ -523,9 +523,9 @@ void setup() {
   // Hardware SPI pins on the XIAO ESP32S3 are D8/D9/D10.
   SPI.begin(EPD_SCK, EPD_MISO, EPD_MOSI, EPD_CS);
 
-  // Init e-paper. Rotation 1 makes the 240x416 native panel 416x240 landscape.
+  // Init e-paper. Rotation 3 keeps the panel landscape and flips the image 180 degrees.
   display.init(115200, true, 10, false);
-  display.setRotation(1);
+  display.setRotation(3);
   display.setTextColor(GxEPD_BLACK);
 
   // Internal flash filesystem is always available as a fallback.
