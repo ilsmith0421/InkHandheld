@@ -669,13 +669,16 @@ InputEvent readJoystickEvent() {
   if (INVERT_X) x = -x;
   if (INVERT_Y) y = -y;
 
+  // This joystick module is mounted 90 degrees relative to the display:
+  // X controls vertical movement (negative = up, positive = down).
+  // Y controls horizontal movement (negative = right, positive = left).
   InputEvent dir = INPUT_NONE;
   if (abs(x) > abs(y)) {
-    if (x > JOY_DEADZONE) dir = INPUT_RIGHT;
-    else if (x < -JOY_DEADZONE) dir = INPUT_LEFT;
+    if (x < -JOY_DEADZONE) dir = INPUT_UP;
+    else if (x > JOY_DEADZONE) dir = INPUT_DOWN;
   } else {
-    if (y > JOY_DEADZONE) dir = INPUT_DOWN;
-    else if (y < -JOY_DEADZONE) dir = INPUT_UP;
+    if (y < -JOY_DEADZONE) dir = INPUT_RIGHT;
+    else if (y > JOY_DEADZONE) dir = INPUT_LEFT;
   }
 
   // Release latch when stick returns near center.
@@ -1146,7 +1149,7 @@ String currentDateText() {
 }
 
 void drawHeader(const char* title) {
-  display.fillRect(0, 0, display.width(), 40, GxEPD_BLACK);
+  display.fillRect(0, 0, display.width(), 44, GxEPD_BLACK);
   display.setTextColor(GxEPD_WHITE);
 
   // Top left: date.
@@ -1168,7 +1171,7 @@ void drawHeader(const char* title) {
   // Screen title centered on the lower row of the header.
   display.setTextSize(2);
   int titleW = strlen(title) * 12;
-  display.setCursor(max(8, (display.width() - titleW) / 2), 32);
+  display.setCursor(max(8, (display.width() - titleW) / 2), 27);
   display.print(title);
 
   display.setTextColor(GxEPD_BLACK);
@@ -1200,32 +1203,41 @@ void drawHomeIcon(int item, int x, int y, uint16_t color) {
 }
 
 void drawHomeMenu() {
-  const int rowH = 24;
-  const int startY = 47;
-  int visible = 7;
+  // Keep the full seven-item menu between the header and footer.
+  // The selection background now surrounds the entire 16 px menu font.
+  const int rowH = 23;
+  const int startY = 49;
+  const int visible = 7;
   int first = 0;
   if (selectedIndex >= visible) first = selectedIndex - visible + 1;
+
   for (int row = 0, i = first; i < HOME_COUNT && row < visible; i++, row++) {
     int y = startY + row * rowH;
     bool selected = i == selectedIndex;
+
     if (selected) {
-      display.fillRoundRect(9, y - 3, display.width() - 18, 22, 5, GxEPD_BLACK);
+      display.fillRoundRect(9, y + 1, display.width() - 18, 21, 4, GxEPD_BLACK);
       display.setTextColor(GxEPD_WHITE);
-    } else display.setTextColor(GxEPD_BLACK);
+    } else {
+      display.setTextColor(GxEPD_BLACK);
+    }
+
     uint16_t iconColor = selected ? GxEPD_WHITE : GxEPD_BLACK;
     int textX = 22;
     if (i <= 3) {
-      drawHomeIcon(i, 20, y - 1, iconColor);
+      drawHomeIcon(i, 20, y + 3, iconColor);
       textX = 50;
     }
+
     display.setTextSize(2);
-    display.setCursor(textX, y + 14);
+    display.setCursor(textX, y + 3);
     display.print(homeItems[i]);
+
     if (i == 4) {
       display.setTextSize(1);
       String n = String(notificationCount);
       int nx = display.width() - 28 - n.length() * 6;
-      display.setCursor(nx, y + 11);
+      display.setCursor(nx, y + 7);
       display.print(n);
     }
   }
@@ -1942,11 +1954,13 @@ void drawCurrentScreen() {
 }
 
 void render(bool forceFull) {
-  // Periodic full refresh helps remove ghosting after multiple partial refreshes.
+  // A full waveform is more disruptive, so use it less frequently.
+  // Partial updates are used for ordinary navigation; clear ghosting with a
+  // full refresh after 30 partial updates, or whenever explicitly forced.
   bool full = forceFull || fullRefreshCountdown <= 0;
   if (full) {
     display.setFullWindow();
-    fullRefreshCountdown = 10;
+    fullRefreshCountdown = 30;
   } else {
     display.setPartialWindow(0, 0, display.width(), display.height());
     fullRefreshCountdown--;
