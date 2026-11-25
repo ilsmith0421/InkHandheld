@@ -18,10 +18,37 @@ from pathlib import Path
 from build123d import *
 import concept_c as c
 
-PLATE = 0.6          # 3 layers at 0.2
+PLATE = 0.4          # 2 layers at 0.2
 LINE = 0.45          # one extrusion wide
-RIDGE = 1.2          # ridge height above the plate
+RIDGE = 0.8          # ridge height above the plate
 PIN_H = 1.6
+
+
+BAND = 3.0           # flat strip under each ridge (rest of the plate is open)
+
+
+def band_rect(x0, x1, y0, y1, w_in=1.5, w_out=BAND):
+    return (c.box(x0 - w_out, x1 + w_out, y0 - w_out, y1 + w_out, 0, PLATE)
+            - c.box(x0 + w_in, x1 - w_in, y0 + w_in, y1 - w_in, -1, PLATE + 1))
+
+
+def band_circle(x, y, r_in, w_out=BAND):
+    return c.cyl(x, y, r_in + w_out, 0, PLATE) - c.cyl(x, y, max(r_in - 1.5, 0.01), -1, PLATE + 1)
+
+
+def rib_x(y, x0=None, x1=None, w=2.5):
+    return c.box(c.XL if x0 is None else x0, c.XR if x1 is None else x1, y - w / 2, y + w / 2, 0, PLATE)
+
+
+def rib_y(x, w=2.5):
+    return c.box(x - w / 2, x + w / 2, -c.W / 2, c.W / 2, 0, PLATE)
+
+
+def open_plate(keep):
+    """Plate limited to the outline band plus the given strips."""
+    full = c.slab(c.outline(), 0, PLATE)
+    band = full - c.slab(c.outline(-4.0), -1, PLATE + 1)
+    return band + (full & keep)
 
 
 def outline_ring(sk_outer_off, width=LINE, z0=PLATE, h=RIDGE):
@@ -43,10 +70,17 @@ def label(txt, x, y, size=7):
 
 
 def stencil_cover():
-    p = c.slab(c.outline(), 0, PLATE)
-    # cut the window and joystick opening exactly as in the cover
     wx = c.DISP_CX + c.AA_OFFSET_X
     wl, ww = c.AA_L + 2 * c.WINDOW_MARGIN, c.AA_W + 2 * c.WINDOW_MARGIN
+    hl, hw = c.DISP_L / 2 + c.CLR, c.DISP_W / 2 + c.CLR
+    keep = band_rect(wx - wl / 2, wx + wl / 2, -ww / 2, ww / 2, w_in=0, w_out=BAND)
+    keep += band_rect(c.DISP_CX - hl, c.DISP_CX + hl, -hw, hw)
+    keep += band_circle(c.JOY_X, 0, c.JOY_HOLE_D / 2)
+    for x, y in c.DISP_HOLES:
+        keep += c.cyl(x, y, 3.5, 0, PLATE)
+    keep += rib_x(0) + rib_x(22, wx + wl / 2) + rib_x(-22, wx + wl / 2)
+    p = open_plate(keep)
+    # cut the window and joystick opening exactly as in the cover
     p -= c.box(wx - wl / 2, wx + wl / 2, -ww / 2, ww / 2, -1, 5)
     p -= c.cyl(c.JOY_X, 0, c.JOY_HOLE_D / 2, -1, 5)
     # display board outline (inner edge = board + clearance) and hole pins
@@ -61,7 +95,22 @@ def stencil_cover():
 
 
 def stencil_tub():
-    p = c.slab(c.outline(), 0, PLATE)
+    g = c.BATT_FOAM
+    hx = c.XIAO_W / 2 + 0.2
+    jx = c.JOY_X + c.JOY_PCB_OFFSET_X
+    keep = band_rect(c.BATT_X1 - c.BATT_L - g, c.BATT_X1 + g, -c.BATT_W / 2 - g, c.BATT_W / 2 + g)
+    keep += band_rect(c.XIAO_X - hx, c.XIAO_X + hx, c.XIAO_Y0 - 0.2, c.XIAO_EDGE_Y)
+    keep += c.cyl(c.XIAO_X, c.CAM_Y, c.CAM_BODY / 2 + 2.5, 0, PLATE)
+    keep += band_rect(jx - c.JOY_PCB[0] / 2, jx + c.JOY_PCB[0] / 2, -c.JOY_PCB[1] / 2, c.JOY_PCB[1] / 2)
+    keep += band_circle(c.JOY_X, 0, c.JOY_HOLE_D / 2)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            keep += c.cyl(c.JOY_X + sx * c.JOY_HOLES[0] / 2, sy * c.JOY_HOLES[1] / 2, 3.0, 0, PLATE)
+    for x, y in list(c.FRAME_SCREWS) + list(c.DISP_HOLES):
+        keep += band_circle(x, y, 3.0 if (x, y) in c.DISP_HOLES else 3.5)
+    keep += c.cyl(33.0, -20.0, 5.0, 0, PLATE)
+    keep += rib_x(0) + rib_x(-20) + rib_x(20) + rib_y(-30) + rib_y(33) + rib_y(-57)
+    p = open_plate(keep)
     p += outline_ring(0)
     # top inner wall line: XIAO USB end should touch this
     p += c.box(c.XL + 10, c.XR - 10, c.W / 2 - c.WALL - LINE, c.W / 2 - c.WALL, PLATE, PLATE + RIDGE)

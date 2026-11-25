@@ -2,16 +2,17 @@
 
 | Part | File | Orientation | Layer | Time | Filament |
 |---|---|---|---|---|---|
-| Back tub | `InkHandheld_tub_Neptune2_PLA+_0.20mm.gcode` | Flat back on the bed | 0.20 mm | ~2 h 55 min | 34.5 g |
-| Front frame | `InkHandheld_frame_Neptune2_PLA+_0.16mm.gcode` | Face down on the bed, bosses up | 0.16 mm | ~1 h 30 min | 13.0 g |
+| Back tub | `InkHandheld_tub_Neptune2_PLA+_0.20mm.gcode` | Flat back on the bed | 0.20 mm | ~2 h 56 min | 34.7 g |
+| Front frame | `InkHandheld_frame_Neptune2_PLA+_0.16mm.gcode` | Face down on the bed, bosses up | 0.16 mm | ~1 h 26 min | 13.0 g |
 
 Copy a `.gcode` to the SD card and print it. The `.3mf` files open in OrcaSlicer with the same
 settings for tweaking. The `*_face-down` / `*_back-down` STLs are already oriented for printing.
 
-Settings: 215 °C nozzle (220 °C first layer), 60 °C bed (65 °C first layer), 3 walls,
-5 top / 4 bottom layers, 20 % gyroid, outer walls 40 mm/s, 500 mm/s² acceleration,
-5 mm retraction at 45 mm/s, 0.2 mm Z-hop, fan 100 % from layer 2, no supports, no brim,
-0.15 mm elephant-foot compensation. Profiles are in `orca-profiles/`.
+Profiles: OrcaSlicer's official Elegoo presets, flattened from the OrcaSlicer repo
+(`Elegoo Neptune 2 0.4 nozzle`, `0.20mm Standard` / `0.16mm Optimal @Elegoo Neptune 0.4 nozzle`,
+`Elegoo PLA+ @EN2 Series`: 210 °C, 60 °C bed, 5 mm retraction at 60 mm/s, Elegoo start G-code).
+Overrides on top: 20 % gyroid infill, no supports, no brim, 0.15 mm elephant-foot compensation.
+The flattened files are in `orca-profiles/` and can be imported in OrcaSlicer (File > Import > Import Configs).
 
 Notes
 - The tub's R5 back edge has about 1.5 mm of steep overhang at the bed. It prints without
@@ -21,7 +22,7 @@ Notes
 
 ## Fit-check stencil (print this first)
 
-`InkHandheld_fit_stencil_Neptune2_PLA+.gcode`: two 0.6 mm plates with 1-line ridges, about 15 minutes.
+`InkHandheld_fit_stencil_Neptune2_PLA+.gcode`: two open-frame 0.4 mm plates with 1-line ridges, about 42 minutes, 5 g.
 
 - **Cover stencil** (window + round hole cut through): flip it onto the display. The 4 pins
   should drop into the display holes, the ridge should hug the board edge, and the active
