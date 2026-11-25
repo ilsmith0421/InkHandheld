@@ -46,7 +46,7 @@ USB_SLOT = (9.4, 3.6)           # width, height
 USB_H = 3.3                     # receptacle height above main-board top surface
 SD_SLOT_W = 12.6
 SD_Z0, SD_Z1 = 3.0, 5.5         # MEASURE card slot Z range (from back face)
-DISPLAY_GAP = 0.3               # XIAO top -> display back (fill with 1 mm soft foam)
+DISPLAY_GAP = 1.0               # XIAO top -> display back (room for adhesive foam)
 
 # LiPo XY 103450: 50 x 34 x 10, wires leave the +X short end toward the XIAO
 BATT_L, BATT_W, BATT_T = 50.0, 34.0, 10.0
@@ -54,7 +54,7 @@ BATT_X1 = 0.0                   # +X end of the battery
 BATT_FOAM = 0.8                 # per-side gap for adhesive foam
 BATT_WALL_H = 7.0               # bay wall height above the floor (cell is 10)
 BATT_WIRE_GAP = 10.0            # opening in the +X wall for the leads
-XIAO_RAIL_H = 8.0               # cradle rail height above the floor
+XIAO_RAIL_H = 6.0               # cradle rail height above the floor (stays below the edge-pad wires)
 RELIEF_Z0 = 4.0                 # wall relief for the XIAO end starts above the R5 back fillet
 
 # Joystick module, rotated 90 deg left: holes 26 (X) x 20 (Y), pads face -X
@@ -264,7 +264,7 @@ def report():
     print(f"seam S={S:.2f}  xiao top={XIAO_TOP:.2f}  display back={DISP_BACK:.2f}  plate={PLATE_Z:.2f}")
     print(f"joystick PCB top={JOY_PCB_TOP:.2f} (bottom {JOY_PCB_TOP - JOY_PCB_T:.2f})")
     print(f"frame screws: M2 x {round(S - SCREW_HEAD_H + INSERT_DEPTH - 0.5)} (cap head)")
-    print(f"joystick screws: M2 x {round(JOY_PCB_T + INSERT_DEPTH - 0.5)}")
+    print(f"joystick screws: M2 x {int(JOY_PCB_T + INSERT_DEPTH - 0.5)}")
 
 
 if __name__ == "__main__":

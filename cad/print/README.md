@@ -2,7 +2,7 @@
 
 | Part | File | Orientation | Layer | Time | Filament |
 |---|---|---|---|---|---|
-| Back tub | `InkHandheld_tub_Neptune2_PLA+_0.20mm.gcode` | Flat back on the bed | 0.20 mm | ~2 h 56 min | 34.7 g |
+| Back tub | `InkHandheld_tub_Neptune2_PLA+_0.20mm.gcode` | Flat back on the bed | 0.20 mm | ~2 h 56 min | 34.8 g |
 | Front frame | `InkHandheld_frame_Neptune2_PLA+_0.16mm.gcode` | Face down on the bed, bosses up | 0.16 mm | ~1 h 26 min | 13.0 g |
 
 Copy a `.gcode` to the SD card and print it. The `.3mf` files open in OrcaSlicer with the same
@@ -17,7 +17,7 @@ The flattened files are in `orca-profiles/` and can be imported in OrcaSlicer (F
 Notes
 - The tub's R5 back edge has about 1.5 mm of steep overhang at the bed. It prints without
   supports; the first few layers of that edge may be slightly rough.
-- Press M2 heat-set inserts into the 4 frame screw bosses and 4 joystick bosses after printing.
+- Press M2 heat-set inserts into the 4 frame screw bosses and 4 joystick bosses after printing. Screws: 4x M2x14 (cover), 4x M2x5 (joystick).
 - Check the values marked `MEASURE` in `cad/concept_c.py` against your parts before printing.
 
 ## Fit-check stencil (print this first)
