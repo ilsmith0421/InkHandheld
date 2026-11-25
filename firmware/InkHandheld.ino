@@ -347,6 +347,7 @@ const int JOY_DEADZONE = 650;
 const int JOY_RELEASE_ZONE = 420;
 const bool INVERT_X = false;
 const bool INVERT_Y = false;
+const int JOY_ROTATION = 90;  // 0 = v0.6 case, 90 = module rotated 90 deg left (new case)
 
 unsigned long directionStartedAt = 0;
 unsigned long lastDirectionRepeatAt = 0;
@@ -669,16 +670,22 @@ InputEvent readJoystickEvent() {
   if (INVERT_X) x = -x;
   if (INVERT_Y) y = -y;
 
-  // This joystick module is mounted 90 degrees relative to the display:
-  // X controls vertical movement (negative = up, positive = down).
-  // Y controls horizontal movement (negative = right, positive = left).
+  // Map module axes to screen directions for how the module is mounted.
+  // JOY_ROTATION = 0:  old v0.6 case (X = vertical, -X up; Y = horizontal, -Y right).
+  // JOY_ROTATION = 90: module turned 90 degrees left (counter-clockwise, seen from
+  //                    the front), wire pads toward the middle of the device:
+  //                    X = horizontal (-X left), Y = vertical (-Y up).
+  // If up/down or left/right come out mirrored, flip INVERT_X / INVERT_Y.
   InputEvent dir = INPUT_NONE;
-  if (abs(x) > abs(y)) {
-    if (x < -JOY_DEADZONE) dir = INPUT_UP;
-    else if (x > JOY_DEADZONE) dir = INPUT_DOWN;
+  int h, v;  // h: negative = left, v: negative = up
+  if (JOY_ROTATION == 90) { h = x;  v = y; }
+  else                    { h = -y; v = x; }
+  if (abs(v) > abs(h)) {
+    if (v < -JOY_DEADZONE) dir = INPUT_UP;
+    else if (v > JOY_DEADZONE) dir = INPUT_DOWN;
   } else {
-    if (y < -JOY_DEADZONE) dir = INPUT_RIGHT;
-    else if (y > JOY_DEADZONE) dir = INPUT_LEFT;
+    if (h < -JOY_DEADZONE) dir = INPUT_LEFT;
+    else if (h > JOY_DEADZONE) dir = INPUT_RIGHT;
   }
 
   // Release latch when stick returns near center.
