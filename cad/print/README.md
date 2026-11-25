@@ -18,3 +18,14 @@ Notes
   supports; the first few layers of that edge may be slightly rough.
 - Press M2 heat-set inserts into the 4 frame screw bosses and 4 joystick bosses after printing.
 - Check the values marked `MEASURE` in `cad/concept_c.py` against your parts before printing.
+
+## Fit-check stencil (print this first)
+
+`InkHandheld_fit_stencil_Neptune2_PLA+.gcode`: two 0.6 mm plates with 1-line ridges, about 15 minutes.
+
+- **Cover stencil** (window + round hole cut through): flip it onto the display. The 4 pins
+  should drop into the display holes, the ridge should hug the board edge, and the active
+  area should sit centred in the window.
+- **Tub stencil** (small lens hole): lay the battery, XIAO (camera down, USB-C against the
+  top line, lens over the hole) and the joystick board (pins in its holes) inside their
+  outlines. The small tower is a real insert boss: press an M2 insert into it to check the fit.
