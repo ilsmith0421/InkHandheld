@@ -22,11 +22,13 @@ Notes
 
 ## Fit-check stencil (print this first)
 
-`InkHandheld_fit_stencil_Neptune2_PLA+.gcode`: two open-frame 0.4 mm plates with 1-line ridges, about 42 minutes, 5 g.
+`InkHandheld_fit_stencil_Neptune2_PLA+.gcode`: single-line walls 1 mm tall, no plate. About 13 minutes, 1.4 g.
+Leave it on the bed and set the parts straight down inside the outlines.
 
-- **Cover stencil** (window + round hole cut through): flip it onto the display. The 4 pins
-  should drop into the display holes, the ridge should hug the board edge, and the active
-  area should sit centred in the window.
-- **Tub stencil** (small lens hole): lay the battery, XIAO (camera down, USB-C against the
-  top line, lens over the hole) and the joystick board (pins in its holes) inside their
-  outlines. The small tower is a real insert boss: press an M2 insert into it to check the fit.
+- **Top outline (cover layout)**: set the display FACE UP so its 4 corner holes drop over the pins.
+  The board should sit inside the rectangle. The short tick marks outside the board (top, bottom
+  and right) show where the window edges fall: the screen's active area should line up with them.
+- **Bottom outline (tub layout)**: battery inside its rectangle; XIAO camera-down inside its
+  rectangle with the USB-C end against the top line and the lens over the small circle; joystick
+  board over its 4 pins. The big circles are screw and display posts, so nothing should cover them.
+- **Small tower**: a real insert boss. Press an M2 insert in to check the hole size.
