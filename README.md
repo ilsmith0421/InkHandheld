@@ -57,9 +57,9 @@ The phone Sync page sends the phone time and timezone to the ESP32, allowing the
 
 ## Home menu
 
-The home menu contains Today, Reader, Workout, Photos, Notifications, Sync, and Settings.
+The home menu contains Today, Reader, Workout, Photos, Server, Notifications, Sync, and Settings.
 
-Today has a calendar icon. Reader has a book icon. Workout has a dumbbell icon. Photos has a camera icon. Notifications shows the unread or stored notification count rather than a separate icon.
+Today has a calendar icon. Reader has a book icon. Workout has a dumbbell icon. Photos has a camera icon. Server has a server rack icon. Notifications shows the unread or stored notification count rather than a separate icon.
 
 ## General controls
 
@@ -166,11 +166,67 @@ Open a photo in Gallery and press the joystick to toggle it as the sleep screen 
 
 The original JPEG remains full color for phone offload.
 
+## Server dashboard
+
+Server turns the handheld into a pocket dashboard for the home app server and the agent-runner projects on your computer. The handheld joins your home Wi-Fi as a normal client and talks to a small relay, `relay/ink_relay.py`, which does the heavy work: it checks the sites' `/health` endpoints, reads `agent-runner status` and `agent-runner needs` for each project, and calls Claude.
+
+The dashboard shows:
+
+- a summary line: when it last updated, how many sites are up, and how many things need you
+- one row per site: a filled dot when it is up, an X when it is down, and the response time
+- one row per agent-runner project: a triangle when a run is up, a dash when idle, and its latest status
+- one row per item waiting on you, marked with `!`
+
+Controls:
+
+- Up and Down: scroll
+- Right: refresh now (it also refreshes itself once a minute while open)
+- Press: Ask Claude
+- Left: back to the home menu, which also turns Wi-Fi off to save battery
+
+Ask Claude is a menu of preset questions, because the joystick cannot type: What needs me?, What landed today?, Is the server healthy?, and What should I do next?. The relay sends the current status and today's agent-runner log to Claude and returns a short plain-text answer. Answers are paged: Right or Down for the next page, Left for the previous page or back to the questions. The question list comes from the relay, so changing `QUESTIONS` in `ink_relay.py` changes the menu without reflashing.
+
+While connected, the handheld also sets its clock from internet time.
+
+### Setting it up
+
+1. On the computer that runs agent-runner, pick a token and start the relay. It needs [uv](https://docs.astral.sh/uv/) and an Anthropic API key:
+
+   ```bash
+   export INK_TOKEN=$(openssl rand -hex 16)
+   ```
+
+   ```bash
+   ANTHROPIC_API_KEY=... uv run relay/ink_relay.py
+   ```
+
+   To keep it running, install `relay/ink-relay.service` as a systemd user service (instructions are at the top of that file).
+
+2. Find the computer's address on your home Wi-Fi (for example `ip -4 addr`). The relay listens on port 8787. Give the computer a fixed address (a DHCP reservation in the router), or the handheld loses it when the address changes.
+
+3. On the handheld, open Sync, connect your phone, and fill in the Server dashboard card: home Wi-Fi name and password, the relay address (for example `http://10.0.0.140:8787`) and the token.
+
+Relay settings, all optional except `INK_TOKEN`:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `INK_TOKEN` | required | Shared secret the handheld sends as a bearer token |
+| `INK_PORT` | `8787` | Port |
+| `INK_BIND` | `0.0.0.0` | Address to listen on |
+| `INK_PROJECTS` | every folder with a `runner.toml` up to three levels under your home folder, except `~/runs` | Colon-separated agent-runner repos |
+| `INK_SITES` | GoodCircle and Lace `/health` | Comma-separated `name=url` health checks |
+
+### Security notes
+
+- The handheld talks to the relay over plain HTTP on your home network, so anyone on that network who captures the traffic can see the token and the status text. The relay is read-only apart from Ask Claude, which spends API credit. Do not forward port 8787 through the router.
+- The Wi-Fi password and token are stored in `/server.txt` on the device's storage in plain text, like the rest of its files. The Sync page never sends them back to the phone, it only shows whether they are set.
+- The API key stays on the computer; the handheld never sees it.
+
 ## Phone Sync
 
 Sync Mode creates a WiFi network named `INK-xxxxxx` with password `inkdevice`. Connect the phone and open `http://192.168.4.1`.
 
-The phone page can edit Today's list, upload `.txt` books, send notifications, browse or save original color photos, and update the handheld date from the phone clock.
+The phone page can edit Today's list, upload `.txt` books, send notifications, browse or save original color photos, set up the Server dashboard, and update the handheld date from the phone clock.
 
 ## Storage files
 
@@ -186,5 +242,6 @@ The phone page can edit Today's list, upload `.txt` books, send notifications, b
 | `/workout_state.csv` | Exercise values, routine order, and final set values |
 | `/workout_history.csv` | Recent workout history |
 | `/timezone.txt` | Phone timezone offset |
+| `/server.txt` | Server dashboard Wi-Fi, relay address and token |
 
 A microSD card is strongly recommended for photos and books. If the Sense microSD does not mount, the sketch falls back to LittleFS.
