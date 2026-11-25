@@ -55,6 +55,7 @@ BATT_FOAM = 0.8                 # per-side gap for adhesive foam
 BATT_WALL_H = 7.0               # bay wall height above the floor (cell is 10)
 BATT_WIRE_GAP = 10.0            # opening in the +X wall for the leads
 XIAO_RAIL_H = 8.0               # cradle rail height above the floor
+RELIEF_Z0 = 4.0                 # wall relief for the XIAO end starts above the R5 back fillet
 
 # Joystick module, rotated 90 deg left: holes 26 (X) x 20 (Y), pads face -X
 JOY_X = 68.0                    # stick centre
@@ -254,7 +255,7 @@ def ports(part):
     part -= Pos(XIAO_X, W / 2 + 4.0, (SD_Z0 + SD_Z1) / 2 - 1.0) * Sphere(5.0)
     # XIAO end face sits 0.45 mm into the wall: relief slot open to the seam
     part -= box(XIAO_X - XIAO_W / 2 - 0.3, XIAO_X + XIAO_W / 2 + 0.3,
-                W / 2 - WALL - 0.5, XIAO_EDGE_Y + 0.6, FLOOR - CAM_POCKET_DEPTH, XIAO_TOP + 0.3)
+                W / 2 - WALL - 0.5, XIAO_EDGE_Y + 0.6, RELIEF_Z0, XIAO_TOP + 0.3)
     return part
 
 
