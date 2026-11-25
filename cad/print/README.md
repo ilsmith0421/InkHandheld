@@ -2,8 +2,8 @@
 
 | Part | File | Orientation | Layer | Time | Filament |
 |---|---|---|---|---|---|
-| Back tub | `InkHandheld_tub_Neptune2_PLA+_0.20mm.gcode` | Flat back on the bed | 0.20 mm | ~2 h 56 min | 34.8 g |
-| Front frame | `InkHandheld_frame_Neptune2_PLA+_0.16mm.gcode` | Face down on the bed, bosses up | 0.16 mm | ~1 h 26 min | 13.0 g |
+| Back tub | `InkHandheld_tub_Neptune2_PLA+_0.20mm.gcode` | Flat back on the bed | 0.20 mm | ~2 h 56 min | 34.7 g |
+| Front frame | `InkHandheld_frame_Neptune2_PLA+_0.16mm.gcode` | Face down on the bed, bosses up | 0.16 mm | ~1 h 31 min | 13.8 g |
 
 Copy a `.gcode` to the SD card and print it. The `.3mf` files open in OrcaSlicer with the same
 settings for tweaking. The `*_face-down` / `*_back-down` STLs are already oriented for printing.
