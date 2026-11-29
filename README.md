@@ -57,9 +57,9 @@ The phone Sync page sends the phone time and timezone to the ESP32, allowing the
 
 ## Home menu
 
-The home menu contains Today, Reader, Workout, Photos, Notifications, Sync, and Settings.
+The home menu contains Today, Reader, Workout, Timer, Photos, Notifications, Sync, and Settings.
 
-Every item has an icon: a calendar, a book, a dumbbell, a camera, a bell (with the stored notification count on the right), a phone for Sync and a gear for Settings. All seven fit on one screen.
+Every item has an icon: a calendar, a book, a dumbbell, a stopwatch, a camera, a bell (with the stored notification count on the right), a phone for Sync and a gear for Settings. All eight fit on one screen.
 
 ## General controls
 
@@ -159,6 +159,26 @@ A filename containing terms such as `Bible`, `KJV`, `ESV`, or `NIV` is recognize
 ## Notifications
 
 The notification screen is navigable with Up and Down. A **CLEAR NOTIFICATIONS** button appears beneath the list. Selecting it clears `/ink/notifications.txt` and resets the displayed count.
+
+## Timer
+
+Timer offers countdowns of 1, 5, 10 and 25 minutes, a countdown you set yourself (minutes and seconds, hold Up or Down to change faster), a stopwatch, and Pomodoro (25 minutes focus, 5 minutes break, repeating, with the round number shown).
+
+While a timer runs its screen shows big digits, a progress bar and the controls:
+
+- Press: pause or resume
+- Right: restart (Pomodoro starts again at focus round 1)
+- Up: add one minute (countdown)
+- Down: stop the timer
+- Left: back to the Timer list; the timer keeps running
+
+On every other screen a running timer shows next to the date, in whole minutes (`TIMER 12m`, `FOCUS 20m`, `BREAK 3m`, `SW 7m`, `||` when paused), so other screens redraw at most once a minute for it.
+
+When a countdown ends, or a Pomodoro phase changes, the handheld jumps to the timer screen and flashes the whole panel black and white three times (there is no buzzer). A finished countdown shows **TIME'S UP** until you press (dismiss) or push Right (run it again).
+
+**Refresh and power.** The timer screen redraws once a second, as a partial refresh of only the digit band (and the progress bar), and does a full refresh every 120 updates to clear ghosting. After ten seconds without input the ESP32 light-sleeps between those once-a-second updates; a joystick press wakes it at once, and a stick direction is read at the next wake, within a second.
+
+**Sleep.** Timer time comes from the RTC-backed clock and the timer state is kept in RTC memory, so a timer keeps going through deep sleep. A running countdown or Pomodoro phase wakes the handheld when it ends, and the lock screen notes that a timer is running. Setting the clock from the phone does not move a running timer.
 
 ## Photos
 

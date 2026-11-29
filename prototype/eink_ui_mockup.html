@@ -19,6 +19,7 @@ body{margin:0;background:var(--bg);color:var(--text);padding:22px 16px}
 .t1{font-size:10px;letter-spacing:0;font-weight:700}
 .t2{font-size:20px;font-weight:700}
 .t3{font-size:30px;font-weight:700}
+.t4{font-size:40px;font-weight:700}.t6{font-size:60px;font-weight:700}.t8{font-size:80px;font-weight:700}
 .white{color:var(--paper)}
 .blk{background:var(--ink)}
 .box{border:1px solid var(--ink)}
@@ -66,11 +67,12 @@ body{margin:0;background:var(--bg);color:var(--text);padding:22px 16px}
 <script>
 // ---- layout constants: the same numbers as the firmware ----
 const W=416,H=240,HEADER_H=44,STATUS_Y=11,TITLE_Y=27,CONTENT_TOP=48,FOOTER_LINE_Y=215,FOOTER_TEXT_Y=224,ROW_X=8,ROW_W=400,TX=18,LIST_BUTTON_Y=184;
-const HOME=['Today','Reader','Workout','Photos','Notifications','Sync','Settings'];
+const HOME=['Today','Reader','Workout','Timer','Photos','Notifications','Sync','Settings'];
 const ICONS={
 Today:'<rect x="2" y="4" width="16" height="14"/><path d="M2 8h16M6 2v5M14 2v5"/>',
 Reader:'<rect x="2" y="3" width="16" height="14"/><path d="M10 4v12M4 6l4 1M12 7l4-1"/>',
 Workout:'<path d="M5 10h10M2 6v8M5 7v6M18 6v8M15 7v6"/>',
+Timer:'<circle cx="10" cy="11" r="7"/><path d="M8 2h4M10 11V7M10 11h3"/>',
 Photos:'<rect x="2" y="5" width="16" height="12" rx="2"/><path d="M6 5l1-2h5l1 2"/><circle cx="10" cy="11" r="3"/>',
 Notifications:'<path d="M5 14V9a5 5 0 0 1 10 0v5M3 14h14M8 17h4"/>',
 Sync:'<rect x="2" y="3" width="8" height="14" rx="2"/><path d="M13 7q2 3 0 6M16 5q3 5 0 10"/>',
@@ -91,7 +93,8 @@ const state={screen:'home',sel:0,battery:82,phone:false,sd:true,migrated:0,
  routines:{push:['Bench Press','Incline DB Bench','DB Shoulder Press','Pec Deck','Tricep Pushdown'],back:['Wide Grip Pull Up','Cable Row','Lat Pulldown','Face Pull','Bicep Curl'],legs:['Squat','Split Squat','Leg Extension','Hamstring Curl']},
  activeRoutine:[],routinePos:-1,active:null,sets:3,reps:8,weight:0,finalReps:8,finalWeight:0,logField:0,history:[],workoutStart:null,workoutDurationMs:0,timerBucket:0,
  photos:[{name:'IMG_00003.jpg',kind:'alt'},{name:'IMG_00002.jpg',kind:''},{name:'IMG_00001.jpg',kind:'alt'}],photoIndex:0,photoMessage:'',screensaver:'IMG_00002.jpg',
- sleeping:false,bookIndex:0,page:0,readerNote:'',bookmarkSel:0,bibleBook:42,bibleChapter:3,bibleVerse:16,lookupField:0,lookupMessage:'',syncReturn:'home',settingsSel:0};
+ sleeping:false,bookIndex:0,page:0,readerNote:'',bookmarkSel:0,bibleBook:42,bibleChapter:3,bibleVerse:16,lookupField:0,lookupMessage:'',syncReturn:'home',settingsSel:0,
+ timer:null,timerSel:0,setField:0,setMin:15,setSec:0};
 const screen=document.getElementById('screen');
 
 // ---- drawing helpers, one per firmware helper ----
@@ -106,6 +109,7 @@ function duration(ms){let s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600)
 function header(title,timer=false){
  rect(0,0,W,HEADER_H,'blk');
  text(9,STATUS_Y,dateText(),1,true);
+ if(state.timer&&state.screen!=='timerRun')text(9+(dateText().length+2)*6,STATUS_Y,timerStatus(),1,true);
  let batt=state.battery+'%',x=W-9-batt.length*6;text(x,STATUS_Y,batt,1,true);
  if(state.phone){x-=16;out+=`<div style="left:${x}px;top:${STATUS_Y-2}px;width:7px;height:11px;border:1px solid var(--paper);border-radius:2px"></div>`}
  if(!state.sd){x-=12+5*6;text(x,STATUS_Y,'NO SD',1,true)}
@@ -120,6 +124,7 @@ function list(count,sel,top,rowH,visible,row){
 }
 function listButton(label,sel){let w=label.length*6+32,x=ROW_X+ROW_W-w;rect(x,LIST_BUTTON_Y,w,25,sel?'blk r6':'box r6');text(x+16,LIST_BUTTON_Y+9,label,1,sel)}
 function empty(title,hint,needsCard=false){text(TX,86,title,2);text(TX,114,fit(hint,63));if(needsCard&&!state.sd)text(TX,134,'No SD card: insert one, then Settings > Check for SD card.')}
+function tag(x,y,s){rect(x,y,s.length*6+12,17,'blk r4');text(x+6,y+5,s,1,true)}
 function check(x,y,on,white){out+=`<div style="left:${x}px;top:${y}px;width:13px;height:13px;border:1px solid ${white?'var(--paper)':'var(--ink)'}"></div>`;if(on)text(x+2,y+3,'✓',1,white)}
 function wheel(t,r,b,l,c){
  const cx=208,cy=128;out+=`<div class="circle" style="left:${cx-43}px;top:${cy-43}px;width:86px;height:86px"></div>`;text(cx-c.length*6,cy-7,c,2);
@@ -138,7 +143,7 @@ function storageSummary(){return state.sd?'microSD: 27.1 GB free of 29.7 GB':'No
 function draw(){
  out='';const s=state;
  switch(s.screen){
- case 'home':{header('INK');const rowH=23,top=51;HOME.forEach((name,i)=>{let y=top+i*rowH,sel=i===s.sel;if(sel)rect(ROW_X,y,ROW_W,rowH-1,'blk r4');out+=`<div class="icon${sel?' white':''}" style="left:${TX}px;top:${y+2}px"><svg viewBox="0 0 20 20">${ICONS[name]}</svg></div>`;text(TX+30,y+4,name,2,sel);if(name==='Notifications'&&s.notifications.length)text(ROW_X+ROW_W-12-String(s.notifications.length).length*6,y+8,s.notifications.length,1,sel)});
+ case 'home':{header('INK');const rowH=Math.min(23,Math.floor((FOOTER_LINE_Y-CONTENT_TOP)/HOME.length)),top=CONTENT_TOP+Math.floor((FOOTER_LINE_Y-CONTENT_TOP-rowH*HOME.length)/2);HOME.forEach((name,i)=>{let y=top+i*rowH,sel=i===s.sel;if(sel)rect(ROW_X,y,ROW_W,rowH-1,'blk r4');out+=`<div class="icon${sel?' white':''}" style="left:${TX}px;top:${y+Math.floor((rowH-18)/2)}px"><svg viewBox="0 0 20 20">${ICONS[name]}</svg></div>`;text(TX+30,y+Math.floor((rowH-15)/2),name,2,sel);if(name==='Notifications'&&s.notifications.length)text(ROW_X+ROW_W-12-String(s.notifications.length).length*6,y+8,s.notifications.length,1,sel)});
   footer(s.migrated?`Moved ${s.migrated} files into /ink on the SD card`:'Move: joystick   Select: press   Sleep: hold');break}
  case 'today':{header('TODAY');if(!s.goals.length){empty('No goals yet.','Press to open Sync and add them from your phone.');footer('Press: open Sync   Left: back');break}
   list(s.goals.length,s.sel,CONTENT_TOP,26,5,(i,y,sel)=>{check(TX,y+5,s.goals[i].d,sel);text(TX+22,y+8,fit(s.goals[i].t,58),1,sel)});
@@ -171,26 +176,47 @@ function draw(){
  case 'history':{header('WORKOUT HISTORY',true);if(!s.history.length){empty('No workouts logged yet.','Logged exercises show here, newest first.');footer('Left: back');break}
   list(s.history.length,s.sel,CONTENT_TOP,32,5,(i,y,sel)=>{let h=s.history[i];text(TX,y+6,h.name,1,sel);text(250,y+6,`${h.sets}x${h.reps} @ ${weight(h.name,h.weight)}`,1,sel);if(h.finalReps)text(250,y+17,`last ${h.finalReps} @ ${weight(h.name,h.finalWeight)}`,1,sel)});footer('Press: repeat exercise   Left: back');break}
  case 'photoHub':header('PHOTOS');wheel('CAMERA','GALLERY','PHONE SYNC','EXIT','PHOTO');footer('Push a direction to select');break;
- case 'camera':header('CAMERA');rect(ROW_X,HEADER_H+1,400,168,'photo');footer('Press: photo   Down: gallery   Left: back',s.photoMessage);break;
+ case 'camera':rect(0,0,W,H,'photo');tag(4,4,s.photoMessage?'CAMERA  '+s.photoMessage:'CAMERA');tag(4,H-21,'Press: photo   Down: gallery   Left: back');break;
  case 'gallery':{header('PHOTO GALLERY');if(!s.photos.length){empty('No photos yet.','Open Camera and press the joystick to take one.',true);footer('Left: back');break}
   list(s.photos.length,s.photoIndex,CONTENT_TOP,26,6,(i,y,sel)=>{let p=s.photos[i];text(TX,y+8,p.name,1,sel);let tag=s.screensaver===p.name?'screensaver':i===0?'newest':'';text(ROW_X+ROW_W-18-tag.length*6,y+8,tag,1,sel)});
   footer('Up/down: move   Press: view   Left: back',`${s.photos.length} ${s.photos.length===1?'photo':'photos'}`);break}
- case 'photoView':{let p=s.photos[s.photoIndex];header(p.name);rect(ROW_X,HEADER_H+1,400,168,'photo '+p.kind);footer(`${s.screensaver===p.name?'Press: remove screen saver':'Press: set screen saver'}   Up/down: photo   Left: back`,`${s.photoIndex+1}/${s.photos.length}`);break}
+ case 'photoView':{let p=s.photos[s.photoIndex],ss=s.screensaver===p.name;rect(0,0,W,H,'photo '+p.kind);tag(4,4,`${p.name}  ${s.photoIndex+1}/${s.photos.length}${ss?'  SCREEN SAVER':''}`);tag(4,H-21,`${ss?'Press: remove screen saver':'Press: set screen saver'}   Up/down: photo   Left: back`);break}
  case 'notifications':{header('NOTIFICATIONS');if(!s.notifications.length){empty('Nothing new.','Use Sync to send a note from your phone.');footer('Left: back');break}
   list(s.notifications.length,s.sel,CONTENT_TOP,26,5,(i,y,sel)=>text(TX,y+8,fit(s.notifications[i],63),1,sel));listButton('CLEAR NOTIFICATIONS',s.sel===s.notifications.length);footer('Up/down: move   Press: clear   Left: back');break}
  case 'sync':header('SYNC');text(TX,60,'Connect your phone to:');text(TX,76,'INK-A3F219',2);text(TX,102,'Password: inkdevice');text(TX,120,'Then open: http://192.168.4.1');text(TX,146,'Today list, notes, books, photos and the date.');text(TX,164,s.sd?'Files go to /ink on the microSD card.':'No SD card: files go to internal flash.');footer('Press or Left: exit Sync');break;
  case 'settings':{header('SETTINGS');text(TX,54,storageSummary());if(s.sd)text(ROW_X+ROW_W-10-6*6,54,'20 MHz');let items=['Sleep now','Full refresh',s.sd?'Remount SD card':'Check for SD card','About'];
   list(items.length,s.settingsSel,70,28,5,(i,y,sel)=>text(TX,y+5,items[i],2,sel));footer('Press: choose   Left: back   Hold anywhere: sleep');break}
- case 'about':header('ABOUT');text(TX,62,'Ink Handheld v0.7',2);text(TX,92,'XIAO ESP32S3 Sense, 3.7 inch 416x240 e-paper');text(TX,110,'Today, reader, workout, camera, phone sync');text(TX,136,storageSummary());text(TX,154,'Battery 3.91 V');footer('Press or Left: back');break;
+ case 'timer':header('TIMER');list(timerMenu().length,s.timerSel,CONTENT_TOP,26,6,(i,y,sel)=>text(TX,y+8,timerMenu()[i].label,1,sel));footer('Up/down: move   Press: start   Left: back');break;
+ case 'timerSet':header('SET COUNTDOWN');['MINUTES','SECONDS','START'].forEach((l,i)=>{let x=[40,168,296][i],sel=i===s.setField,v=i===0?String(s.setMin):i===1?String(s.setSec).padStart(2,'0'):'GO';rect(x,72,112,84,sel?'blk r6':'box r6');text(x+10,82,l,1,sel);text(x+(112-v.length*24)/2,104,v,4,sel)});text(TX,176,'Hold up/down to change faster.');footer('Left/right: field   Up/down: change   Press: next/start');break;
+ case 'timerRun':{let t=s.timer;header(timerName());if(!t){empty('No timer running.','Pick a countdown, the stopwatch or Pomodoro.');footer('Left: back');break}
+  let what=t.mode==='pomodoro'?(t.brk?'Break after round '+t.round:'Focus round '+t.round):t.mode==='countdown'?'Countdown '+duration(t.duration):'Stopwatch';text((W-what.length*6)/2,56,what);
+  let d=timerText(),size=d.length>6?6:8;text((W-d.length*6*size)/2,74,d,size);
+  if(t.mode!=='stopwatch'){let w=ROW_W-20;rect(ROW_X+10,150,w,10,'box');rect(ROW_X+10,150,w*Math.min(1,timerElapsed()/t.duration),10,'hl')}
+  if(t.finished){rect(118,170,180,28,'blk r6');text(118+36,177,"TIME'S UP",2,true);footer('Press: dismiss   Right: again   Left: back')}
+  else{if(!t.running)text((W-36)/2,176,'PAUSED');footer(t.mode==='countdown'?'Press: pause  Right: restart  Up: +1 min  Down: stop  Left: back':'Press: pause   Right: restart   Down: stop   Left: back')}break}
+ case 'about':header('ABOUT');text(TX,62,'Ink Handheld v0.7',2);text(TX,92,'XIAO ESP32S3 Sense, 3.7 inch 416x240 e-paper');text(TX,110,'Today, reader, workout, timer, camera, phone sync');text(TX,136,storageSummary());text(TX,154,'Battery 3.91 V');footer('Press or Left: back');break;
  }
  return out;
 }
 function wrap(t,x,y,maxChars,lineH,maxLines){let pos=0,line=0;while(pos<t.length&&line<maxLines){let end=Math.min(pos+maxChars,t.length);if(end<t.length){let sp=t.lastIndexOf(' ',end);if(sp>pos+maxChars/2)end=sp}text(x,y+line*lineH,t.slice(pos,end).trim());pos=end;while(t[pos]===' ')pos++;line++}}
 function render(){
  document.getElementById('batText').textContent=state.battery+'%';
- if(state.sleeping){out='';if(state.screensaver)rect(ROW_X,36,400,168,'photo');else{text(58,104,'Sleeping',2);text(58,132,'Press joystick to wake')}screen.innerHTML=out;return}
+ if(state.sleeping){out='';if(state.screensaver)rect(0,0,W,H,'photo');else{text(58,104,'Sleeping',2);text(58,132,'Press joystick to wake')}if(state.timer&&state.timer.running&&state.timer.mode!=='stopwatch')tag(4,H-21,timerName()+' running: wakes when it ends');screen.innerHTML=out;return}
  screen.innerHTML=draw();
 }
+
+// ---- timer: mirrors the firmware's timer module ----
+const PRESETS=[{label:'Countdown 1 min',sec:60,mode:'countdown'},{label:'Countdown 5 min',sec:300,mode:'countdown'},{label:'Countdown 10 min',sec:600,mode:'countdown'},{label:'Countdown 25 min',sec:1500,mode:'countdown'},{label:'Countdown: set time',sec:0,mode:'countdown'},{label:'Stopwatch',sec:0,mode:'stopwatch'},{label:'Pomodoro 25 / 5',sec:1500,mode:'pomodoro'}];
+function timerMenu(){return state.timer?[{label:`Running: ${timerName()} ${state.timer.finished?'done':timerText()}`,running:true},...PRESETS]:PRESETS}
+function timerElapsed(){let t=state.timer;return t.accum+(t.running?Date.now()-t.anchor:0)}
+function timerRemaining(){return Math.max(0,state.timer.duration-timerElapsed())}
+function timerText(){return state.timer.mode==='stopwatch'?duration(timerElapsed()):duration(Math.ceil(timerRemaining()/1000)*1000)}
+function timerName(){let t=state.timer;if(!t)return 'TIMER';return t.mode==='stopwatch'?'STOPWATCH':t.mode==='pomodoro'?(t.brk?'BREAK':'FOCUS'):'TIMER'}
+function timerStatus(){let t=state.timer,us=t.mode==='stopwatch'?timerElapsed():timerRemaining(),m=t.finished?'DONE':t.mode!=='stopwatch'&&us<60000?'<1m':(t.mode==='stopwatch'?Math.floor(us/60000):Math.ceil(us/60000))+'m';return `${t.mode==='stopwatch'?'SW':t.mode==='pomodoro'?timerName():'TIMER'} ${m}${t.running||t.finished?'':' ||'}`}
+function timerStart(mode,ms){state.timer={mode,duration:ms,accum:0,anchor:Date.now(),running:true,finished:false,round:1,brk:false};state.screen='timerRun'}
+function timerTick(){let t=state.timer;if(!t||!t.running||t.finished||t.mode==='stopwatch'||timerRemaining()>0)return;
+ if(t.mode==='pomodoro'){t.anchor+=t.duration-t.accum;t.accum=0;t.brk=!t.brk;if(!t.brk)t.round++;t.duration=(t.brk?5:25)*60000}else{t.accum=t.duration;t.running=false;t.finished=true}
+ state.sleeping=false;state.screen='timerRun';let n=0;const f=setInterval(()=>{screen.classList.toggle('flash');if(++n>=6){clearInterval(f);screen.classList.remove('flash')}},350)}
 
 // ---- input: mirrors handleInput() ----
 const wrapIdx=(i,n)=>(i+n)%n;
@@ -233,11 +259,14 @@ function move(d){const s=state;if(s.sleeping)return;s.migrated=0;
  case 'sync':if(d==='left')closeSync();break;
  case 'settings':if(d==='left')goHome('Settings');else if(d==='up')s.settingsSel=wrapIdx(s.settingsSel-1,4);else if(d==='down')s.settingsSel=wrapIdx(s.settingsSel+1,4);break;
  case 'about':if(d==='left'){s.screen='settings';s.settingsSel=3}break;
+ case 'timer':{let n=timerMenu().length;if(d==='left')goHome('Timer');else if(d==='up')s.timerSel=wrapIdx(s.timerSel-1,n);else if(d==='down')s.timerSel=wrapIdx(s.timerSel+1,n);break}
+ case 'timerSet':if(d==='left'){if(s.setField>0)s.setField--;else s.screen='timer'}else if(d==='right')s.setField=Math.min(2,s.setField+1);else{let k=d==='up'?1:-1;if(s.setField===0)s.setMin=Math.max(0,Math.min(180,s.setMin+k));else if(s.setField===1)s.setSec=(s.setSec+k+60)%60}break;
+ case 'timerRun':{let t=s.timer;if(d==='left'){s.screen='timer';s.timerSel=0}else if(!t)break;else if(t.finished){if(d==='right')Object.assign(t,{accum:0,anchor:Date.now(),running:true,finished:false})}else if(d==='right'){if(t.mode==='pomodoro')timerStart('pomodoro',25*60000);else Object.assign(t,{accum:0,anchor:Date.now(),running:true})}else if(d==='up'&&t.mode==='countdown')t.duration+=60000;else if(d==='down'){s.timer=null;s.screen='timer';s.timerSel=0}break}
  }
  render()}
 function press(){const s=state;if(s.sleeping){wakeDevice();return}s.migrated=0;
  switch(s.screen){
- case 'home':{const to={Today:'today',Reader:'readerList',Workout:'workoutHub',Photos:'photoHub',Notifications:'notifications',Settings:'settings'}[HOME[s.sel]];if(HOME[s.sel]==='Sync')openSync('home');else{s.screen=to;s.sel=0;s.settingsSel=0}break}
+ case 'home':{const to={Today:'today',Reader:'readerList',Workout:'workoutHub',Timer:s.timer?'timerRun':'timer',Photos:'photoHub',Notifications:'notifications',Settings:'settings'}[HOME[s.sel]];if(HOME[s.sel]==='Sync')openSync('home');else{s.screen=to;s.sel=0;s.settingsSel=0;s.timerSel=0}break}
  case 'today':if(!s.goals.length)openSync('today');else if(s.sel<s.goals.length)s.goals[s.sel].d=!s.goals[s.sel].d;else{s.goals=s.goals.filter(g=>!g.d);s.sel=Math.min(s.sel,s.goals.length)}break;
  case 'readerList':if(!books.length)openSync('readerList');else{s.bookIndex=s.sel;let b=book();s.page=b.bookmarks.length?b.bookmarks[b.bookmarks.length-1]:0;s.readerNote='';s.screen='readerPage'}break;
  case 'readerPage':s.screen='readerTools';break;
@@ -255,13 +284,16 @@ function press(){const s=state;if(s.sleeping){wakeDevice();return}s.migrated=0;
  case 'sync':closeSync();break;
  case 'settings':if(s.settingsSel===0){sleepDevice();return}if(s.settingsSel===3)s.screen='about';break;
  case 'about':s.screen='settings';s.settingsSel=3;break;
+ case 'timer':{let it=timerMenu()[s.timerSel];if(it.running)s.screen='timerRun';else if(it.mode==='countdown'&&!it.sec){s.setField=0;s.screen='timerSet'}else timerStart(it.mode,it.sec*1000);break}
+ case 'timerSet':if(s.setField<2)s.setField++;else if(s.setMin*60+s.setSec>0)timerStart('countdown',(s.setMin*60+s.setSec)*1000);break;
+ case 'timerRun':{let t=s.timer;if(!t)break;if(t.finished){s.timer=null;s.screen='timer';s.timerSel=0}else if(t.running){t.accum+=Date.now()-t.anchor;t.running=false}else{t.anchor=Date.now();t.running=true}break}
  }
  render()}
 function sleepDevice(){state.sleeping=true;render()}
 function wakeDevice(){state.sleeping=false;state.screen='home';state.sel=0;render()}
 function emptyAll(){Object.assign(state,{goals:[],notifications:[],photos:[],history:[],screensaver:''});books=[];state.screen='home';state.sel=0;render()}
 addEventListener('keydown',e=>{const k={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right'}[e.key];if(k){e.preventDefault();move(k)}if(e.key==='Enter'){e.preventDefault();press()}});
-setInterval(()=>{if(state.workoutStart&&!state.sleeping){let b=Math.floor((Date.now()-state.workoutStart)/15000);if(b!==state.timerBucket){state.timerBucket=b;render()}}},1000);
+setInterval(()=>{timerTick();if(state.screen==='timerRun'&&!state.sleeping){render();return}if(state.timer&&!state.sleeping){let st=timerStatus();if(st!==state.lastStatus){state.lastStatus=st;render()}}if(state.workoutStart&&!state.sleeping){let b=Math.floor((Date.now()-state.workoutStart)/15000);if(b!==state.timerBucket){state.timerBucket=b;render()}}},1000);
 render();
 // A key list in the URL replays inputs, for example #D,D,P opens Workout (U D L R P S=sleep).
 for(const k of decodeURIComponent(location.hash.slice(1)).split(',').filter(Boolean)){if(k==='P')press();else if(k==='S')sleepDevice();else move({U:'up',D:'down',L:'left',R:'right'}[k])}

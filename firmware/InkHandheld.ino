@@ -126,6 +126,7 @@ uint8_t shownFrame[(UI_W + 7) / 8 * UI_H];
 bool shownFrameValid = false;
 static const int FULL_REFRESH_EVERY = 30;        // partial updates between ghost-clearing full refreshes
 static const int CAMERA_FULL_REFRESH_EVERY = 10; // the live preview ghosts sooner
+static const int TIMER_FULL_REFRESH_EVERY = 120; // running timer: only the digit band changes each second
 typedef void (*RowDrawer)(int index, int y, bool selected);
 
 // -----------------------------------------------------------------------------
@@ -188,7 +189,10 @@ enum Screen {
   SCREEN_NOTIFICATIONS,
   SCREEN_SYNC,
   SCREEN_SETTINGS,
-  SCREEN_ABOUT
+  SCREEN_ABOUT,
+  SCREEN_TIMER,
+  SCREEN_TIMER_SET,
+  SCREEN_TIMER_RUN
 };
 
 enum InputEvent {
@@ -205,8 +209,8 @@ Screen currentScreen = SCREEN_HOME;
 int selectedIndex = 0;
 int fullRefreshCountdown = 0;
 
-enum HomeItem { HOME_TODAY, HOME_READER, HOME_WORKOUT, HOME_PHOTOS, HOME_NOTIFICATIONS, HOME_SYNC, HOME_SETTINGS, HOME_COUNT };
-const char* const homeItems[HOME_COUNT] = {"Today", "Reader", "Workout", "Photos", "Notifications", "Sync", "Settings"};
+enum HomeItem { HOME_TODAY, HOME_READER, HOME_WORKOUT, HOME_TIMER, HOME_PHOTOS, HOME_NOTIFICATIONS, HOME_SYNC, HOME_SETTINGS, HOME_COUNT };
+const char* const homeItems[HOME_COUNT] = {"Today", "Reader", "Workout", "Timer", "Photos", "Notifications", "Sync", "Settings"};
 Screen syncReturnScreen = SCREEN_HOME;  // where Sync goes back to
 
 struct Goal {
@@ -383,6 +387,31 @@ uint32_t lastWorkoutTimerBucket = 0;
 uint32_t lastWorkoutDurationSeconds = 0;
 int lastWorkoutExerciseCount = 0;
 
+// Timer state lives in RTC memory so a running timer survives deep sleep.
+enum TimerMode : uint8_t { TIMER_NONE, TIMER_COUNTDOWN, TIMER_STOPWATCH, TIMER_POMODORO };
+static const uint32_t TIMER_MAGIC = 0x494E4B54;  // "INKT": RTC memory holds a real timer
+static const int POMODORO_FOCUS_MIN = 25;
+static const int POMODORO_BREAK_MIN = 5;
+struct RtcTimer {
+  uint32_t magic;
+  TimerMode mode;
+  bool running;
+  bool finished;
+  bool pomodoroBreak;
+  uint16_t pomodoroRound;
+  int64_t anchorUs;       // clock when it last started running
+  int64_t accumulatedUs;  // run time before anchorUs
+  int64_t durationUs;     // countdown or current Pomodoro phase length
+};
+RTC_DATA_ATTR RtcTimer rtcTimer = {};
+int timerSetField = 0;            // set-countdown screen: 0 minutes, 1 seconds, 2 start
+int timerSetMinutes = 15;
+int timerSetSeconds = 0;
+long lastTimerSecond = -1;        // timer screen redraws when this changes
+String lastTimerStatus;           // status-bar text, redrawn on other screens when it changes
+bool invertFrame = false;         // timer alert flashes
+unsigned long lastInputAt = 0;
+
 // -----------------------------------------------------------------------------
 // JOYSTICK STATE
 // -----------------------------------------------------------------------------
@@ -469,6 +498,22 @@ String jsonEscape(const String& s);
 String readTextFile(const String& path, size_t maxBytes = 8192);
 bool writeTextFile(const String& path, const String& contents);
 void setupWebServer();
+bool timerActive();
+bool timerCounts();
+int64_t clockUs();
+int64_t timerElapsedUs();
+int64_t timerRemainingUs();
+String timerStatusText();
+const char* timerModeName();
+void updateTimer();
+void timerLightSleep();
+void timerArmDeepSleepWake();
+void timerClockShifted(int64_t deltaUs);
+void handleTimerInput(InputEvent ev);
+void drawTimerMenu();
+void drawTimerSet();
+void drawTimerRun();
+void drawPhotoTag(int x, int y, const String& text);
 void goHome(HomeItem item);
 void openSync(Screen returnTo);
 void closeSync();
@@ -678,9 +723,29 @@ void loop() {
     }
   }
 
+  // Timer: the timer screen redraws once a second (partial refresh of the digits only);
+  // other screens redraw when the status-bar minute text changes.
+  updateTimer();
+  if (timerActive() && currentScreen != SCREEN_CAMERA) {
+    if (currentScreen == SCREEN_TIMER_RUN) {
+      long second = (long)((rtcTimer.mode == TIMER_STOPWATCH ? timerElapsedUs() : timerRemainingUs() + 999999) / 1000000);
+      if (second != lastTimerSecond) {
+        lastTimerSecond = second;
+        render(false);
+      }
+    } else {
+      String status = timerStatusText();
+      if (status != lastTimerStatus) {
+        lastTimerStatus = status;
+        render(false);
+      }
+    }
+  }
+
   InputEvent ev = readJoystickEvent();
   if (ev != INPUT_NONE) handleInput(ev);
 
+  timerLightSleep();
   delay(5);
 }
 
@@ -774,6 +839,7 @@ void closeSync() {
 
 void handleInput(InputEvent ev) {
   migratedFileCount = 0;  // the one-time "Moved N files" footer goes away on first input
+  lastInputAt = millis();
   if (ev == INPUT_LONG_PRESS) {
     stopCamera();
     enterDeepSleep();
@@ -789,6 +855,7 @@ void handleInput(InputEvent ev) {
           case HOME_TODAY: currentScreen = SCREEN_GOALS; selectedIndex = 0; break;
           case HOME_READER: scanBooks(); currentScreen = SCREEN_READER_LIST; selectedIndex = 0; break;
           case HOME_WORKOUT: currentScreen = SCREEN_WORKOUT_HUB; break;
+          case HOME_TIMER: currentScreen = timerActive() ? SCREEN_TIMER_RUN : SCREEN_TIMER; selectedIndex = 0; break;
           case HOME_PHOTOS: currentScreen = SCREEN_PHOTO_HUB; break;
           case HOME_NOTIFICATIONS: loadNotifications(); currentScreen = SCREEN_NOTIFICATIONS; selectedIndex = 0; break;
           case HOME_SYNC: openSync(SCREEN_HOME); break;
@@ -1138,6 +1205,13 @@ void handleInput(InputEvent ev) {
       render(false);
       break;
 
+    case SCREEN_TIMER:
+    case SCREEN_TIMER_SET:
+    case SCREEN_TIMER_RUN:
+      handleTimerInput(ev);
+      render(false);
+      break;
+
     case SCREEN_ABOUT:
       if (ev == INPUT_LEFT || ev == INPUT_SELECT) {
         currentScreen = SCREEN_SETTINGS;
@@ -1250,7 +1324,13 @@ void drawHeader(const char* title) {
   // Status row: date left; storage warning, phone icon and battery right.
   ui.setTextSize(1);
   ui.setCursor(TEXT_MARGIN_X - 9, STATUS_Y);
-  ui.print(currentDateText());
+  String date = currentDateText();
+  ui.print(date);
+  // A running timer shows next to the date on every other screen.
+  if (currentScreen != SCREEN_TIMER_RUN && timerActive()) {
+    ui.setCursor(TEXT_MARGIN_X - 9 + (date.length() + 2) * 6, STATUS_Y);
+    ui.print(timerStatusText());
+  }
 
   String batt = String(batteryPercent) + "%";
   int x = UI_W - 9 - batt.length() * 6;
@@ -1295,6 +1375,12 @@ void drawHomeIcon(int item, int x, int y, uint16_t color) {
     ui.drawRect(x + 14, y + 4, 3, 9, color);
     ui.drawFastVLine(x + 4, y + 6, 5, color);
     ui.drawFastVLine(x + 12, y + 6, 5, color);
+  } else if (item == HOME_TIMER) {  // stopwatch
+    ui.drawCircle(x + 8, y + 10, 6, color);
+    ui.drawFastHLine(x + 6, y + 1, 5, color);
+    ui.drawFastVLine(x + 8, y + 2, 2, color);
+    ui.drawLine(x + 8, y + 10, x + 8, y + 6, color);
+    ui.drawLine(x + 8, y + 10, x + 11, y + 10, color);
   } else if (item == HOME_PHOTOS) {  // camera
     ui.drawRoundRect(x, y + 3, 17, 13, 2, color);
     ui.drawRect(x + 4, y + 1, 6, 3, color);
@@ -2073,6 +2159,18 @@ void drawCurrentScreen() {
       break;
     }
 
+    case SCREEN_TIMER:
+      drawTimerMenu();
+      break;
+
+    case SCREEN_TIMER_SET:
+      drawTimerSet();
+      break;
+
+    case SCREEN_TIMER_RUN:
+      drawTimerRun();
+      break;
+
     case SCREEN_ABOUT: {
       drawHeader("ABOUT");
       ui.setTextSize(2);
@@ -2082,7 +2180,7 @@ void drawCurrentScreen() {
       ui.setCursor(TEXT_MARGIN_X, 92);
       ui.print("XIAO ESP32S3 Sense, 3.7 inch 416x240 e-paper");
       ui.setCursor(TEXT_MARGIN_X, 110);
-      ui.print("Today, reader, workout, camera, phone sync");
+      ui.print("Today, reader, workout, timer, camera, phone sync");
       ui.setCursor(TEXT_MARGIN_X, 136);
       ui.print(storageSummary());
       ui.setCursor(TEXT_MARGIN_X, 154);
@@ -2101,6 +2199,10 @@ void drawCurrentScreen() {
 // (CAMERA_FULL_REFRESH_EVERY on the live camera preview), or when forced.
 void render(bool forceFull) {
   drawCurrentScreen();
+  if (invertFrame) {
+    uint8_t* buf = ui.getBuffer();
+    for (size_t i = 0; i < sizeof(shownFrame); i++) buf[i] = ~buf[i];
+  }
   const uint8_t* frame = ui.getBuffer();
   const int rowBytes = (UI_W + 7) / 8;
   int y0 = -1, y1 = -1;
@@ -2115,7 +2217,9 @@ void render(bool forceFull) {
   bool full = forceFull || !shownFrameValid || fullRefreshCountdown <= 0;
   if (full) {
     display.setFullWindow();
-    fullRefreshCountdown = currentScreen == SCREEN_CAMERA ? CAMERA_FULL_REFRESH_EVERY : FULL_REFRESH_EVERY;
+    fullRefreshCountdown = currentScreen == SCREEN_CAMERA      ? CAMERA_FULL_REFRESH_EVERY
+                           : currentScreen == SCREEN_TIMER_RUN ? TIMER_FULL_REFRESH_EVERY
+                                                               : FULL_REFRESH_EVERY;
   } else {
     display.setPartialWindow(0, y0, UI_W, y1 - y0 + 1);
     fullRefreshCountdown--;
@@ -2147,6 +2251,9 @@ void enterDeepSleep() {
     ui.setTextSize(1);
     ui.setCursor(58, 132);
     ui.print("Press joystick to wake");
+  }
+  if (timerCounts() && rtcTimer.running) {
+    drawPhotoTag(4, UI_H - 21, String(timerModeName()) + " running: wakes when it ends");
   }
   display.setFullWindow();
   display.firstPage();
@@ -2183,6 +2290,7 @@ void enterDeepSleep() {
   rtc_gpio_pullup_en(wakePin);
   rtc_gpio_pulldown_dis(wakePin);
   esp_sleep_enable_ext0_wakeup(wakePin, 0); // joystick press pulls SW to GND
+  timerArmDeepSleepWake();
 
   Serial.flush();
   esp_deep_sleep_start();
@@ -3253,6 +3361,337 @@ bool loadScreensaverThumbnail() {
 }
 
 // -----------------------------------------------------------------------------
+// TIMER: COUNTDOWN, STOPWATCH, POMODORO
+// -----------------------------------------------------------------------------
+// Time comes from the RTC-backed system clock, which keeps running through deep sleep,
+// and the timer state lives in RTC memory, so a timer survives sleep. A running countdown
+// or Pomodoro phase sets a deep-sleep wake-up for its end.
+int64_t clockUs() {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  return (int64_t)tv.tv_sec * 1000000LL + tv.tv_usec;
+}
+
+int64_t timerElapsedUs() {
+  return rtcTimer.accumulatedUs + (rtcTimer.running ? clockUs() - rtcTimer.anchorUs : 0);
+}
+
+bool timerActive() { return rtcTimer.magic == TIMER_MAGIC && rtcTimer.mode != TIMER_NONE; }
+bool timerCounts() { return timerActive() && rtcTimer.mode != TIMER_STOPWATCH; }
+
+int64_t timerRemainingUs() { return max((int64_t)0, rtcTimer.durationUs - timerElapsedUs()); }
+
+void timerStart(TimerMode mode, int64_t durationUs) {
+  rtcTimer.magic = TIMER_MAGIC;
+  rtcTimer.mode = mode;
+  rtcTimer.durationUs = durationUs;
+  rtcTimer.accumulatedUs = 0;
+  rtcTimer.anchorUs = clockUs();
+  rtcTimer.running = true;
+  rtcTimer.finished = false;
+  if (mode == TIMER_POMODORO) {
+    rtcTimer.pomodoroBreak = false;
+    rtcTimer.pomodoroRound = 1;
+  }
+  lastTimerSecond = -1;
+}
+
+void timerPauseResume() {
+  if (!timerActive() || rtcTimer.finished) return;
+  if (rtcTimer.running) {
+    rtcTimer.accumulatedUs += clockUs() - rtcTimer.anchorUs;
+    rtcTimer.running = false;
+  } else {
+    rtcTimer.anchorUs = clockUs();
+    rtcTimer.running = true;
+  }
+}
+
+void timerRestart() {
+  if (!timerActive()) return;
+  rtcTimer.accumulatedUs = 0;
+  rtcTimer.anchorUs = clockUs();
+  rtcTimer.running = true;
+  rtcTimer.finished = false;
+}
+
+void timerStop() {
+  rtcTimer.mode = TIMER_NONE;
+  rtcTimer.running = false;
+  rtcTimer.finished = false;
+}
+
+// Setting the clock from the phone must not move a running timer.
+void timerClockShifted(int64_t deltaUs) {
+  if (timerActive() && rtcTimer.running) rtcTimer.anchorUs += deltaUs;
+}
+
+// "25:00", "1:05:00".
+String timerClockText(int64_t us, bool roundUp) {
+  int64_t s = roundUp ? (us + 999999) / 1000000 : us / 1000000;
+  return durationText((uint32_t)s);
+}
+
+// The figure the timer screen shows: time left for a countdown, time so far for a stopwatch.
+String timerDisplayText() {
+  if (rtcTimer.mode == TIMER_STOPWATCH) return timerClockText(timerElapsedUs(), false);
+  return timerClockText(timerRemainingUs(), true);
+}
+
+const char* timerModeName() {
+  if (rtcTimer.mode == TIMER_STOPWATCH) return "STOPWATCH";
+  if (rtcTimer.mode == TIMER_POMODORO) return rtcTimer.pomodoroBreak ? "BREAK" : "FOCUS";
+  return "TIMER";
+}
+
+// Status bar text on other screens, in whole minutes so it changes at most once a minute.
+String timerStatusText() {
+  if (!timerActive()) return "";
+  int64_t us = rtcTimer.mode == TIMER_STOPWATCH ? timerElapsedUs() : timerRemainingUs();
+  String t = rtcTimer.finished ? String("DONE")
+             : (rtcTimer.mode != TIMER_STOPWATCH && us < 60000000LL) ? String("<1m")
+             : String((long)((us + (rtcTimer.mode == TIMER_STOPWATCH ? 0 : 59999999LL)) / 60000000LL)) + "m";
+  return String(rtcTimer.mode == TIMER_STOPWATCH ? "SW" : (rtcTimer.mode == TIMER_POMODORO ? timerModeName() : "TIMER")) +
+         " " + t + (rtcTimer.running || rtcTimer.finished ? "" : " ||");
+}
+
+// Flashes the whole panel black/white a few times, then shows the timer screen.
+void timerAlert() {
+  stopCamera();
+  if (syncModeActive) stopSyncMode();
+  currentScreen = SCREEN_TIMER_RUN;
+  render(false);
+  for (int i = 0; i < 6; i++) {
+    invertFrame = !invertFrame;
+    render(false);
+  }
+  invertFrame = false;
+  render(false);
+}
+
+// Called from loop(): ends countdowns, moves Pomodoro between focus and break.
+void updateTimer() {
+  if (!timerCounts() || !rtcTimer.running || rtcTimer.finished) return;
+  if (timerRemainingUs() > 0) return;
+  if (rtcTimer.mode == TIMER_POMODORO) {
+    // Next phase starts at the exact end of this one, so no time is lost.
+    rtcTimer.anchorUs += rtcTimer.durationUs - rtcTimer.accumulatedUs;
+    rtcTimer.accumulatedUs = 0;
+    rtcTimer.pomodoroBreak = !rtcTimer.pomodoroBreak;
+    if (!rtcTimer.pomodoroBreak) rtcTimer.pomodoroRound++;
+    rtcTimer.durationUs = (rtcTimer.pomodoroBreak ? POMODORO_BREAK_MIN : POMODORO_FOCUS_MIN) * 60000000LL;
+  } else {
+    rtcTimer.accumulatedUs = rtcTimer.durationUs;
+    rtcTimer.running = false;
+    rtcTimer.finished = true;
+  }
+  timerAlert();
+}
+
+// Light sleep between the once-a-second timer updates when nobody is using the
+// joystick. A press wakes it at once; a stick direction is read at the next wake.
+void timerLightSleep() {
+  if (currentScreen != SCREEN_TIMER_RUN || !timerActive() || !rtcTimer.running) return;
+  if (syncModeActive || cameraInitialized || millis() - lastInputAt < 10000UL) return;
+  if (digitalRead(JOY_SW) == LOW || buttonWasDown) return;
+  int64_t us = rtcTimer.mode == TIMER_STOPWATCH ? 1000000 - timerElapsedUs() % 1000000 : timerRemainingUs() % 1000000;
+  if (us < 20000) return;
+  esp_sleep_enable_timer_wakeup((uint64_t)us);
+  gpio_wakeup_enable((gpio_num_t)JOY_SW, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_light_sleep_start();
+}
+
+// Before deep sleep: wake at the end of a running countdown or Pomodoro phase.
+void timerArmDeepSleepWake() {
+  if (timerCounts() && rtcTimer.running && !rtcTimer.finished) {
+    esp_sleep_enable_timer_wakeup((uint64_t)max((int64_t)1000000, timerRemainingUs()));
+  }
+}
+
+// Countdown presets on the Timer screen, in seconds; 0 marks the special rows.
+struct TimerPreset {
+  const char* label;
+  int seconds;
+  TimerMode mode;
+};
+const TimerPreset TIMER_PRESETS[] = {
+  {"Countdown 1 min", 60, TIMER_COUNTDOWN},
+  {"Countdown 5 min", 300, TIMER_COUNTDOWN},
+  {"Countdown 10 min", 600, TIMER_COUNTDOWN},
+  {"Countdown 25 min", 1500, TIMER_COUNTDOWN},
+  {"Countdown: set time", 0, TIMER_COUNTDOWN},
+  {"Stopwatch", 0, TIMER_STOPWATCH},
+  {"Pomodoro 25 / 5", POMODORO_FOCUS_MIN * 60, TIMER_POMODORO},
+};
+const int TIMER_PRESET_COUNT = sizeof(TIMER_PRESETS) / sizeof(TIMER_PRESETS[0]);
+
+// The Timer list starts with "Running timer" while one is active.
+int timerMenuCount() { return TIMER_PRESET_COUNT + (timerActive() ? 1 : 0); }
+
+void timerMenuSelect(int index) {
+  if (timerActive()) {
+    if (index == 0) {
+      currentScreen = SCREEN_TIMER_RUN;
+      return;
+    }
+    index--;
+  }
+  const TimerPreset& p = TIMER_PRESETS[index];
+  if (p.mode == TIMER_COUNTDOWN && p.seconds == 0) {
+    timerSetField = 0;
+    currentScreen = SCREEN_TIMER_SET;
+    return;
+  }
+  timerStart(p.mode, (int64_t)p.seconds * 1000000LL);
+  currentScreen = SCREEN_TIMER_RUN;
+}
+
+void drawTimerMenu() {
+  drawHeader("TIMER");
+  drawList(timerMenuCount(), selectedIndex, CONTENT_TOP, 26, 6, [](int i, int y, bool) {
+    ui.setCursor(TEXT_MARGIN_X, y + 8);
+    if (timerActive()) {
+      if (i == 0) {
+        ui.print("Running: ");
+        ui.print(timerModeName());
+        ui.print(" ");
+        ui.print(rtcTimer.finished ? String("done") : timerDisplayText());
+        return;
+      }
+      i--;
+    }
+    ui.print(TIMER_PRESETS[i].label);
+  });
+  drawFooter("Up/down: move   Press: start   Left: back");
+}
+
+void drawTimerSet() {
+  drawHeader("SET COUNTDOWN");
+  const char* labels[3] = {"MINUTES", "SECONDS", "START"};
+  const int xs[3] = {40, 168, 296};
+  for (int i = 0; i < 3; i++) {
+    bool sel = i == timerSetField;
+    if (sel) ui.fillRoundRect(xs[i], 72, 112, 84, 6, GxEPD_BLACK);
+    else ui.drawRoundRect(xs[i], 72, 112, 84, 6, GxEPD_BLACK);
+    ui.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+    ui.setTextSize(1);
+    ui.setCursor(xs[i] + 10, 82);
+    ui.print(labels[i]);
+    char buf[8];
+    if (i == 0) snprintf(buf, sizeof(buf), "%d", timerSetMinutes);
+    else if (i == 1) snprintf(buf, sizeof(buf), "%02d", timerSetSeconds);
+    else snprintf(buf, sizeof(buf), "GO");
+    ui.setTextSize(4);
+    ui.setCursor(xs[i] + (112 - (int)strlen(buf) * 24) / 2, 104);
+    ui.print(buf);
+  }
+  ui.setTextColor(GxEPD_BLACK);
+  ui.setTextSize(1);
+  ui.setCursor(TEXT_MARGIN_X, 176);
+  ui.print("Hold up/down to change faster.");
+  drawFooter("Left/right: field   Up/down: change   Press: next/start");
+}
+
+void drawTimerRun() {
+  drawHeader(timerModeName());
+  if (!timerActive()) {
+    drawEmptyState("No timer running.", "Pick a countdown, the stopwatch or Pomodoro.");
+    drawFooter("Left: back");
+    return;
+  }
+  // Line above the digits: what is running.
+  String what;
+  if (rtcTimer.mode == TIMER_POMODORO) what = String(rtcTimer.pomodoroBreak ? "Break after round " : "Focus round ") + rtcTimer.pomodoroRound;
+  else if (rtcTimer.mode == TIMER_COUNTDOWN) what = "Countdown " + timerClockText(rtcTimer.durationUs, true);
+  else what = "Stopwatch";
+  ui.setCursor((UI_W - (int)what.length() * 6) / 2, 56);
+  ui.print(what);
+
+  // Big digits, size 8 (48 x 64 px per character).
+  String t = timerDisplayText();
+  int size = t.length() > 6 ? 6 : 8;
+  ui.setTextSize(size);
+  ui.setCursor((UI_W - (int)t.length() * 6 * size) / 2, 74);
+  ui.print(t);
+  ui.setTextSize(1);
+
+  // Progress bar for countdowns and Pomodoro phases.
+  if (timerCounts() && rtcTimer.durationUs > 0) {
+    int w = ROW_W - 20;
+    int filled = (int)(w * min((int64_t)rtcTimer.durationUs, timerElapsedUs()) / rtcTimer.durationUs);
+    ui.drawRect(ROW_X + 10, 150, w, 10, GxEPD_BLACK);
+    ui.fillRect(ROW_X + 10, 150, filled, 10, GxEPD_BLACK);
+  }
+
+  if (rtcTimer.finished) {
+    ui.fillRoundRect(118, 170, 180, 28, 6, GxEPD_BLACK);
+    ui.setTextColor(GxEPD_WHITE);
+    ui.setTextSize(2);
+    ui.setCursor(118 + (180 - 9 * 12) / 2, 177);
+    ui.print("TIME'S UP");
+    ui.setTextColor(GxEPD_BLACK);
+    ui.setTextSize(1);
+    drawFooter("Press: dismiss   Right: again   Left: back");
+  } else {
+    const char* state = rtcTimer.running ? "" : "PAUSED";
+    ui.setCursor((UI_W - (int)strlen(state) * 6) / 2, 176);
+    ui.print(state);
+    drawFooter(rtcTimer.mode == TIMER_COUNTDOWN ? "Press: pause  Right: restart  Up: +1 min  Down: stop  Left: back"
+                                                : "Press: pause   Right: restart   Down: stop   Left: back");
+  }
+}
+
+void handleTimerInput(InputEvent ev) {
+  if (currentScreen == SCREEN_TIMER) {
+    int count = timerMenuCount();
+    if (ev == INPUT_LEFT) goHome(HOME_TIMER);
+    else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + count) % count;
+    else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % count;
+    else if (ev == INPUT_SELECT) timerMenuSelect(selectedIndex);
+  } else if (currentScreen == SCREEN_TIMER_SET) {
+    bool fast = millis() - directionStartedAt > 1500;  // held: bigger steps
+    if (ev == INPUT_LEFT) {
+      if (timerSetField > 0) timerSetField--;
+      else currentScreen = SCREEN_TIMER;
+    } else if (ev == INPUT_RIGHT) {
+      timerSetField = min(2, timerSetField + 1);
+    } else if (ev == INPUT_UP || ev == INPUT_DOWN) {
+      int step = ev == INPUT_UP ? 1 : -1;
+      if (timerSetField == 0) timerSetMinutes = constrain(timerSetMinutes + step * (fast ? 5 : 1), 0, 180);
+      else if (timerSetField == 1) timerSetSeconds = (timerSetSeconds + step * (fast ? 10 : 1) + 60) % 60;
+    } else if (ev == INPUT_SELECT) {
+      if (timerSetField < 2) timerSetField++;
+      else if (timerSetMinutes * 60 + timerSetSeconds > 0) {
+        timerStart(TIMER_COUNTDOWN, (int64_t)(timerSetMinutes * 60 + timerSetSeconds) * 1000000LL);
+        currentScreen = SCREEN_TIMER_RUN;
+      }
+    }
+  } else if (currentScreen == SCREEN_TIMER_RUN) {
+    if (ev == INPUT_LEFT) {
+      currentScreen = SCREEN_TIMER;  // the timer keeps running; the status bar shows it
+      selectedIndex = 0;
+    } else if (!timerActive()) {
+      return;
+    } else if (rtcTimer.finished) {
+      if (ev == INPUT_SELECT) { timerStop(); currentScreen = SCREEN_TIMER; selectedIndex = 0; }
+      else if (ev == INPUT_RIGHT) timerRestart();
+    } else if (ev == INPUT_SELECT) {
+      timerPauseResume();
+    } else if (ev == INPUT_RIGHT) {
+      if (rtcTimer.mode == TIMER_POMODORO) timerStart(TIMER_POMODORO, POMODORO_FOCUS_MIN * 60000000LL);
+      else timerRestart();
+    } else if (ev == INPUT_UP && rtcTimer.mode == TIMER_COUNTDOWN) {
+      rtcTimer.durationUs += 60000000LL;
+    } else if (ev == INPUT_DOWN) {
+      timerStop();
+      currentScreen = SCREEN_TIMER;
+      selectedIndex = 0;
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
 // WIFI SYNC MODE
 // -----------------------------------------------------------------------------
 String jsonEscape(const String& s) {
@@ -3293,7 +3732,9 @@ void setupWebServer() {
       struct timeval tv;
       tv.tv_sec = (time_t)epoch;
       tv.tv_usec = 0;
+      int64_t before = clockUs();
       settimeofday(&tv, nullptr);
+      timerClockShifted(clockUs() - before);
       if (offset != timezoneOffsetMinutes) {
         timezoneOffsetMinutes = offset;
         saveSettings();
