@@ -14,8 +14,8 @@ Coordinates (mm): Z = 0 is the frame's top surface, the stick axis is X = Y = 0 
 concentric with the frame hole (as concept_c.py places it). +Z is up, out of the case.
 The knob prints in the same orientation it is used: dish up, socket opening on the bed.
 
-Run:  python knob.py [knob|knob_low]  -> cad/out/knob*.step|stl (already in print orientation), renders,
-      clearance tables (no argument: both sizes + the socket gauge)
+Run:  python knob.py [knob|knob_low|rib]  -> cad/out/knob*.step|stl (already in print orientation), renders,
+      clearance tables (no argument: everything; rib: ribbed tall knobs + rib gauge)
       (needs build123d, trimesh, shapely, matplotlib; run from cad/ so concept_c imports)
 Every value marked MEASURE was estimated from photos; check it with calipers before printing.
 """
@@ -43,9 +43,14 @@ MIN_CLEAR = 0.5                 # required clearance at full tilt + full press
 
 # ------------------------------------------------------------------------ knob
 SOCKET_CLR = 0.15               # socket = blade + this (each dimension, total)
-VARIANTS = {"tight": 0.05, "std": 0.15, "loose": 0.25}
+VARIANTS = {"tight": 0.05, "std": 0.15, "loose": 0.25}   # first print: all loose on Ian's Neptune 2
+# Ribbed tall knobs (second fit set, after the first print): the gauge's -0.05 socket was closest but
+# still loose, so the socket is blade - 0.05 and two crush ribs per long wall give the grip.
+RIB_BASE_CLR = -0.05
+RIB_VARIANTS = {"rib1": 0.10, "rib2": 0.15, "rib3": 0.20}   # rib height, mm proud of the long wall
 CORNER_RELIEF_D = 0.5           # round reliefs in the socket corners (sharp blade corners)
 MOUTH_CHAMFER = 0.35             # 45 deg lead-in at the socket opening (eats the first-layer squish)
+RIB_R = 0.3                     # crush rib: vertical half-round of this radius
 ROOF_H = 0.3                    # 45 deg chamfered roof above the seat instead of a flat bridge
 BOSS_CHAMFER = 0.3
 
@@ -99,12 +104,14 @@ def frustum(a1, b1, z1, a2, b2, z2):
     return bp.part
 
 
-def socket_cutter(w, t, z0, seat, mouth_r, up=True):
+def socket_cutter(w, t, z0, seat, mouth_r, up=True, rib=0.0):
     """Blade socket of w x t from the opening at z0 to the seat (the blade tip rests here).
     Corner reliefs keep FDM-rounded corners off the blade's sharp edges. Beyond the seat a
     ROOF_H x 45 deg chamfered roof replaces a flat bridge (no sag that could stop the blade).
     At the opening a MOUTH_CHAMFER x 45 deg lead-in, clipped to mouth_r so the wall stays solid,
-    takes up the first-layer squish (elephant's foot). up=False: socket opens upward from seat."""
+    takes up the first-layer squish (elephant's foot). up=False: socket opens upward from seat.
+    rib > 0: two crush ribs on each long wall standing rib mm proud, from the top of the lead-in to
+    the seat; the blade's broad faces crush them for the grip."""
     s = 1 if up else -1
     depth = abs(seat - z0)
     zc = (z0 + seat) / 2 - s * 0.5
@@ -117,10 +124,16 @@ def socket_cutter(w, t, z0, seat, mouth_r, up=True):
     m = MOUTH_CHAMFER
     mouth = frustum(w + 2 * m, t + 2 * m, z0 - s * 0.01, w, t, z0 + s * m)
     cut += mouth & Pos(0, 0, z0) * Cylinder(mouth_r, 2 * m + 0.1)
+    if rib > 0:
+        h = depth - m
+        zr = (z0 + s * m + seat) / 2
+        for sy in (-1, 1):
+            for x in (-w / 4, w / 4):
+                cut -= Pos(x, sy * (t / 2 + RIB_R - rib), zr) * Cylinder(RIB_R, h)
     return cut
 
 
-def make_knob(sp, clr=SOCKET_CLR, marks=0):
+def make_knob(sp, clr=SOCKET_CLR, marks=0, rib=0.0, grooves=0):
     with BuildSketch(Plane.XZ) as sk:
         Polygon(*sp.profile(), align=None)
     body = revolve(sk.sketch, Axis.Z)
@@ -143,7 +156,8 @@ def make_knob(sp, clr=SOCKET_CLR, marks=0):
             sp.flute_d / 2, sp.top_z - sp.edge_z + 1.0)
 
     # socket: blind, seat = blade tip, corner reliefs, 45 deg roof, lead-in chamfer at the bed
-    body -= socket_cutter(BLADE_W + clr, BLADE_T + clr, sp.boss_z, sp.tip_z, sp.boss_r - BOSS_CHAMFER - 0.45)
+    body -= socket_cutter(BLADE_W + clr, BLADE_T + clr, sp.boss_z, sp.tip_z, sp.boss_r - BOSS_CHAMFER - 0.45,
+                          rib=rib)
 
     # size marks: 1-3 dimples on the underside cone
     rm = 5.6 if not sp.low_mark else (sp.boss_r + sp.r_top) / 2
@@ -151,6 +165,10 @@ def make_knob(sp, clr=SOCKET_CLR, marks=0):
     for i in range(marks):
         a = math.radians(90 + (i - (marks - 1) / 2) * (14 if not sp.low_mark else 22))
         body -= Pos(rm * math.cos(a), rm * math.sin(a), zm) * Sphere(0.45 if not sp.low_mark else 0.35)
+    # ribbed knobs: 1-3 short radial grooves on the underside cone instead of dimples
+    for i in range(grooves):
+        a = 90 + (i - (grooves - 1) / 2) * 14
+        body -= Rot(0, 0, a) * Pos(rm, 0, zm) * Box(2.0, 0.5, 0.8)
     # low knob: a V notch across the rim (opposite the dimples) so it can't be mixed up with the tall one
     if sp.low_mark:
         body -= Pos(0, -sp.r_top, sp.top_z) * Rot(0, 45, 0) * Box(0.9, 3.0, 0.9)
@@ -170,6 +188,22 @@ def make_gauge():
         for k in range(i + 1):                                   # i+1 notches on the front face
             bar -= Pos(x + (k - i / 2) * 0.7, -3.0, h - 0.6) * Box(0.35, 0.8, 1.4)
     return bar, clrs
+
+
+def make_rib_gauge():
+    """Crush-rib gauge: six sockets at RIB_BASE_CLR with ribs 0 .. 0.25 mm proud (1..6 notches).
+    Sockets 3, 4, 5 match the ribbed knobs 1, 2, 3."""
+    ribs = [0.0, 0.05, 0.10, 0.15, 0.20, 0.25]
+    pitch, h = 5.0, 6.0
+    bar = Pos(0, 0, h / 2) * Box(pitch * len(ribs) + 2, 6.0, h)
+    bar = fillet(bar.edges().filter_by(Axis.Z), 1.0)
+    w, t = BLADE_W + RIB_BASE_CLR, BLADE_T + RIB_BASE_CLR
+    for i, r in enumerate(ribs):
+        x = (i - (len(ribs) - 1) / 2) * pitch
+        bar -= Pos(x, 0, 0) * socket_cutter(w, t, h, 1.0, 2.4, up=False, rib=r)
+        for k in range(i + 1):
+            bar -= Pos(x + (k - i / 2) * 0.7, -3.0, h - 0.6) * Box(0.35, 0.8, 1.4)
+    return bar, ribs
 
 
 # ------------------------------------------------------------- clearance check
@@ -376,6 +410,18 @@ if __name__ == "__main__":
         render_clearance(sp, out / f"{sp.name}_clearance.png", rows, tmax)
         render_views(sp, out / f"{sp.name}_preview.png", stl)
         render_views(sp, out / f"{sp.name}_on_frame.png", stl, str(out / "concept_c_frame.stl"), cc.H, cc.JOY_X)
+    if len(sys.argv) < 2 or "rib" in sys.argv[1:]:
+        for i, (name, r) in enumerate(RIB_VARIANTS.items()):
+            k = Pos(0, 0, -TALL.boss_z) * make_knob(TALL, RIB_BASE_CLR, rib=r, grooves=i + 1)
+            print(f"  knob_{name}: socket {BLADE_W + RIB_BASE_CLR:.2f} x {BLADE_T + RIB_BASE_CLR:.2f}, ribs {r:.2f}"
+                  f" proud (gap at the ribs {BLADE_T + RIB_BASE_CLR - 2 * r:.2f})",
+                  "valid" if k.is_valid else "INVALID", f"vol={k.volume:.0f} mm3")
+            export_step(k, str(out / f"knob_{name}.step"))
+            export_stl(k, str(out / f"knob_{name}.stl"), tolerance=0.01, angular_tolerance=0.1)
+        gauge, ribs = make_rib_gauge()
+        print("rib gauge ribs (notches 1..6):", ribs, "valid" if gauge.is_valid else "INVALID")
+        export_step(gauge, str(out / "knob_rib_gauge.step"))
+        export_stl(gauge, str(out / "knob_rib_gauge.stl"), tolerance=0.01, angular_tolerance=0.1)
     if len(sys.argv) < 2:
         gauge, clrs = make_gauge()
         print("socket gauge clearances (notches 1..6):", clrs, "valid" if gauge.is_valid else "INVALID")

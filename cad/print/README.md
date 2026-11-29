@@ -40,7 +40,50 @@ Source: `cad/knob.py` (`python knob.py` writes both sizes; STEP/STL in `cad/out/
 (0.12 mm layers, 0.2 mm first layer, 4 walls, 100 % infill, outer-only brim 4 mm, no supports, aligned seam,
 slow outer and small perimeters; machine and filament profiles as above: 210 °C / 60 °C bed).
 
-Two sizes. Pick the one that matches your blade:
+### Current pick: tall knob with crush ribs (second fit set)
+
+Ian's first print: he prefers the tall knob, but every plain socket came out a little loose. Even the gauge's
+-0.05 socket (1.94 x 1.25 mm) was closest but not snug, so this printer prints the socket oversize. The second
+set keeps the tall knob's shape, sizes the socket to that closest gauge socket (**1.94 x 1.25 mm**, blade -0.05),
+and adds **two crush ribs on each long wall**. Those are 0.6 mm wide vertical half-rounds that press on the
+blade's broad faces.
+
+| Knob | Socket | Ribs proud | Gap at the ribs (blade 1.30) | Mark: radial grooves under the cone |
+|---|---|---|---|---|
+| `knob_rib1` | 1.94 x 1.25 mm | 0.10 mm | 1.05 mm | 1 |
+| `knob_rib2` | 1.94 x 1.25 mm | 0.15 mm | 0.95 mm | 2 |
+| `knob_rib3` | 1.94 x 1.25 mm | 0.20 mm | 0.85 mm | 3 |
+
+The grooves (not dimples) tell these apart from the first-set knobs.
+
+| File | What | Time | Filament |
+|---|---|---|---|
+| `InkHandheld_knob_rib_fit_set_Neptune2_PLA+_0.12mm.gcode` | rib1 + rib2 + rib3 + rib gauge | ~60 min | 4.2 g |
+| `InkHandheld_knob_rib2_Neptune2_PLA+_0.12mm.gcode` | one rib2 knob | ~14 min | 1.0 g |
+
+Each has a matching `.3mf`.
+
+**Why ribs instead of just a smaller rectangle.** The printer's offset isn't known exactly; the plain sockets
+showed it is at least +0.05 mm. With flat walls, an interference that is slightly too large jams the blade
+before it seats. One slightly too small and the knob wobbles. The ribs hold the interference on four narrow
+contacts: the blade shaves or squashes them, so a firm grip covers a much wider band of printer error. The flat
+walls just guide the blade. They don't need to be printed fine enough to matter, either: in the sliced G-code
+the ribs come out at full size. The gap at the ribs is 1.05 / 0.95 / 0.85 mm against 1.25 mm between them, from
+the third layer up. Below that, the 0.35 mm lead-in stays rib-free.
+
+**Rib gauge** (`knob_rib_gauge`, 1 to 6 notches): six sockets of 1.94 x 1.25 mm with ribs 0, 0.05, 0.10, 0.15,
+0.20 and 0.25 mm proud. That is a gap at the ribs of 1.25 down to 0.75 mm, i.e. blade -0.05 to -0.55 across the
+thickness. Sockets 3, 4 and 5 match knobs rib1, rib2 and rib3. The rib-free socket 1 is the old -0.05 size, for
+reference. Push the blade in (stick held still) and pick the knob that matches the firmest socket the blade still
+goes into fully.
+
+**Fitting.** Hold the stick from the side so the push doesn't load the switch and gimbal. Press the knob straight
+down until it seats on the blade tip (about 5.4 mm of grip). Don't twist it. If it won't go fully down, use the
+next lower rib number.
+
+### Both sizes (first fit set)
+
+Two sizes. Pick the one that matches your blade (on Ian's printer the plain sockets below printed loose; see above):
 
 | Knob | For | Disc | Top above the frame | Tell-tale |
 |---|---|---|---|---|
