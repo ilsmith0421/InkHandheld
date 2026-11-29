@@ -57,9 +57,11 @@ The phone Sync page sends the phone time and timezone to the ESP32, allowing the
 
 ## Home menu
 
-The home menu contains Today, Reader, Workout, Timer, Photos, Remote, Notifications, Sync, and Settings.
+The home menu contains Today, Reader, Workout, Tools, Photos, Notifications, Sync, and Settings.
 
-Every item has an icon: a calendar, a book, a dumbbell, a stopwatch, a camera, a Bluetooth rune, a bell (with the stored notification count on the right), a phone for Sync and a gear for Settings. All nine fit on one screen.
+**Tools** groups the utilities in one list, with room for more: Timer, Document scanner and Bluetooth remote. The list shows a running timer and the last Remote host beside their rows. Left from any tool comes back to Tools.
+
+Every item has an icon: a calendar, a book, a dumbbell, a wrench for Tools, a camera, a bell (with the stored notification count on the right), a phone for Sync and a gear for Settings. All eight fit on one screen. Inside Tools: a stopwatch, a scanned page and a Bluetooth rune.
 
 ## General controls
 
@@ -162,7 +164,7 @@ The notification screen is navigable with Up and Down. A **CLEAR NOTIFICATIONS**
 
 ## Timer
 
-Timer offers countdowns of 1, 5, 10 and 25 minutes, a countdown you set yourself (minutes and seconds, hold Up or Down to change faster), a stopwatch, and Pomodoro (25 minutes focus, 5 minutes break, repeating, with the round number shown).
+Tools > Timer offers countdowns of 1, 5, 10 and 25 minutes, a countdown you set yourself (minutes and seconds, hold Up or Down to change faster), a stopwatch, and Pomodoro (25 minutes focus, 5 minutes break, repeating, with the round number shown).
 
 While a timer runs its screen shows big digits, a progress bar and the controls:
 
@@ -182,7 +184,7 @@ When a countdown ends, or a Pomodoro phase changes, the handheld jumps to the ti
 
 ## Photos
 
-The Photos wheel uses Up for Camera, Right for Gallery, Down for Scan (the document scanner), and Left for Exit. There is no video mode. Phone Sync stays on the home menu.
+The Photos wheel uses Up for Camera, Right for Gallery, Down for Phone Sync, and Left for Exit. There is no video mode.
 
 The camera preview targets roughly one e paper update per second. Capturing a photo stores the original full color JPEG and a black and white e paper version of it.
 
@@ -208,7 +210,7 @@ The original JPEG remains full color for phone offload.
 
 ## Document scanner
 
-Photos > Scan turns the camera into a document scanner that saves real PDFs.
+Tools > Document scanner turns the camera into a document scanner that saves real PDFs.
 
 1. **Line up the page.** The live view (one frame every 1.5 seconds) shows the camera image on the left with the page it found outlined and its corners marked, and the page count, status and controls on the right. A dark, plain surface under the page works best.
 2. **Press to capture.** The camera takes the frame at **1600 x 1200 (UXGA, the sensor's largest size)**, finds the page, straightens it and cleans it to crisp black and white, then shows the result.
@@ -229,7 +231,7 @@ How it works:
 
 ## Bluetooth remote
 
-Remote turns the handheld into a Bluetooth LE keyboard and media remote for a phone or computer. (The ESP32-S3 has Bluetooth LE only, no Classic Bluetooth; every current phone and computer accepts BLE keyboards.) It uses the NimBLE-based BLE library that ships with the ESP32 board package, so no extra library is needed.
+Tools > Bluetooth remote turns the handheld into a Bluetooth LE keyboard and media remote for a phone or computer. (The ESP32-S3 has Bluetooth LE only, no Classic Bluetooth; every current phone and computer accepts BLE keyboards.) It uses the NimBLE-based BLE library that ships with the ESP32 board package, so no extra library is needed.
 
 **Pairing**: open Remote, then on the phone or computer open Bluetooth settings and pick **Ink Handheld** ("Just Works" pairing, no PIN). The pairing is remembered (up to 3 hosts) and a paired host reconnects by itself whenever the Remote screen is open. The Remote screen shows whether it is waiting or connected, the host's name (read from the host after it connects; iPhones report a generic name such as "iPhone") and address, and the last host it connected to. **Forget paired hosts** clears all pairings.
 
@@ -237,7 +239,7 @@ Remote turns the handheld into a Bluetooth LE keyboard and media remote for a ph
 
 **Music**: Press = play / pause, Right / Left = next / previous track, Up / Down = volume (HID consumer control usages 0xCD, 0xB5, 0xB6, 0xE9, 0xEA).
 
-Every direction and the press go to the host on those two screens, so to leave them **hold the press about a second and let go** (a medium press; holding 1.5 s still puts the handheld to sleep). Left on the Remote menu goes back to Home.
+Every direction and the press go to the host on those two screens, so to leave them **hold the press about a second and let go** (a medium press; holding 1.5 s still puts the handheld to sleep). Left on the Remote menu goes back to Tools.
 
 **Battery**: Bluetooth is on only while a Remote screen is open; leaving it (or sleeping, or a timer alert) shuts the BLE stack down. The screens change only when something happens (a slide change redraws just the number, a partial refresh of about 56 rows).
 

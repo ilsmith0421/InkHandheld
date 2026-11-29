@@ -68,11 +68,13 @@ body{margin:0;background:var(--bg);color:var(--text);padding:22px 16px}
 <script>
 // ---- layout constants: the same numbers as the firmware ----
 const W=416,H=240,HEADER_H=44,STATUS_Y=11,TITLE_Y=27,CONTENT_TOP=48,FOOTER_LINE_Y=215,FOOTER_TEXT_Y=224,ROW_X=8,ROW_W=400,TX=18,LIST_BUTTON_Y=184;
-const HOME=['Today','Reader','Workout','Timer','Photos','Remote','Notifications','Sync','Settings'];
+const HOME=['Today','Reader','Workout','Tools','Photos','Notifications','Sync','Settings'];
 const ICONS={
 Today:'<rect x="2" y="4" width="16" height="14"/><path d="M2 8h16M6 2v5M14 2v5"/>',
 Reader:'<rect x="2" y="3" width="16" height="14"/><path d="M10 4v12M4 6l4 1M12 7l4-1"/>',
 Workout:'<path d="M5 10h10M2 6v8M5 7v6M18 6v8M15 7v6"/>',
+Tools:'<path d="M17 3a4 4 0 0 0-5 5L3 17l2 2 9-9a4 4 0 0 0 5-5l-3 2-2-2z"/>',
+Scan:'<rect x="5" y="3" width="10" height="14"/><path d="M7 7h6M7 10h6M7 13h4M1 1h3M1 1v3M19 19h-3M19 19v-3"/>',
 Timer:'<circle cx="10" cy="11" r="7"/><path d="M8 2h4M10 11V7M10 11h3"/>',
 Remote:'<path d="M6 6l8 8-4 4V2l4 4-8 8"/>',
 Photos:'<rect x="2" y="5" width="16" height="12" rx="2"/><path d="M6 5l1-2h5l1 2"/><circle cx="10" cy="11" r="3"/>',
@@ -97,7 +99,7 @@ const state={screen:'home',sel:0,battery:82,phone:false,sd:true,migrated:0,
  photos:[{name:'IMG_00003.jpg',kind:'alt'},{name:'IMG_00002.jpg',kind:''},{name:'IMG_00001.jpg',kind:'alt'}],photoIndex:0,photoMessage:'',screensaver:'IMG_00002.jpg',
  sleeping:false,bookIndex:0,page:0,readerNote:'',bookmarkSel:0,bibleBook:42,bibleChapter:3,bibleVerse:16,lookupField:0,lookupMessage:'',syncReturn:'home',settingsSel:0,
  timer:null,timerSel:0,setField:0,setMin:15,setSec:0,
- scanPages:0,scanMessage:'',scanSize:'A4',
+ scanPages:0,scanMessage:'',scanSize:'A4',toolSel:0,
  remoteSel:0,remoteConnected:false,remoteHost:'',lastHost:"Ian's MacBook Pro",slide:1,showStarted:false,remoteAction:'',playing:false};
 const screen=document.getElementById('screen');
 
@@ -179,7 +181,7 @@ function draw(){
   rect(262,144,146,62,s.logField===5?'blk r6':'box r6');text(262+46,165,'LOG',3,s.logField===5);footer('Left/right: field   Up/down: change   Press: next/log');break}
  case 'history':{header('WORKOUT HISTORY',true);if(!s.history.length){empty('No workouts logged yet.','Logged exercises show here, newest first.');footer('Left: back');break}
   list(s.history.length,s.sel,CONTENT_TOP,32,5,(i,y,sel)=>{let h=s.history[i];text(TX,y+6,h.name,1,sel);text(250,y+6,`${h.sets}x${h.reps} @ ${weight(h.name,h.weight)}`,1,sel);if(h.finalReps)text(250,y+17,`last ${h.finalReps} @ ${weight(h.name,h.finalWeight)}`,1,sel)});footer('Press: repeat exercise   Left: back');break}
- case 'photoHub':header('PHOTOS');wheel('CAMERA','GALLERY','SCAN','EXIT','PHOTO');footer('Push a direction to select');break;
+ case 'photoHub':header('PHOTOS');wheel('CAMERA','GALLERY','PHONE SYNC','EXIT','PHOTO');footer('Push a direction to select');break;
  case 'camera':rect(0,0,W,H,'photo');tag(4,4,s.photoMessage?'CAMERA  '+s.photoMessage:'CAMERA');tag(4,H-21,'Press: photo   Down: gallery   Left: back');break;
  case 'gallery':{header('PHOTO GALLERY');if(!s.photos.length){empty('No photos yet.','Open Camera and press the joystick to take one.',true);footer('Left: back');break}
   list(s.photos.length,s.photoIndex,CONTENT_TOP,26,6,(i,y,sel)=>{let p=s.photos[i];text(TX,y+8,p.name,1,sel);let tag=s.screensaver===p.name?'screensaver':i===0?'newest':'';text(ROW_X+ROW_W-18-tag.length*6,y+8,tag,1,sel)});
@@ -192,6 +194,7 @@ function draw(){
   list(items.length,s.settingsSel,70,28,5,(i,y,sel)=>text(TX,y+5,items[i],2,sel));footer('Press: choose   Left: back   Hold anywhere: sleep');break}
  case 'scan':{rect(0,0,320,240,'photo');out+=`<svg style="left:0;top:0;width:320px;height:240px;position:absolute" viewBox="0 0 320 240"><polygon points="104,14 230,23 240,230 84,221" fill="none" stroke="#fff" stroke-width="3"/><polygon points="104,14 230,23 240,230 84,221" fill="none" stroke="#111" stroke-width="1" stroke-dasharray="0"/></svg>`;rect(320,0,96,240,'');out+=`<div style="left:320px;top:0;width:96px;height:240px;background:var(--paper);border-left:1px solid var(--ink)"></div>`;text(326,8,'SCAN',2);text(326,34,'Pages: '+s.scanPages);text(326,50,'Page found');wrap(s.scanMessage,326,70,14,12,5);['Press:',' capture','Right:',' save PDF','Left:',' save, exit'].forEach((t,i)=>text(326,150+i*13,t));break}
  case 'scanReview':{header('SCANNED PAGE');let bh=FOOTER_LINE_Y-HEADER_H-6,bw=Math.round(bh/1.414);rect(ROW_X,HEADER_H+3,bw,bh,'box');for(let i=0;i<14;i++)rect(ROW_X+10,HEADER_H+20+i*11,bw-20-(i%3)*12,3,'hl');let tx=ROW_X+bw+14;text(tx,56,'Page '+(s.scanPages+1));text(tx,72,'912 x 1290 px');text(tx,88,'Size: '+s.scanSize);['Press: keep, next page','Right: keep, save PDF','Left: retake'].forEach((t,i)=>text(tx,160+i*14,t));footer('Pages are saved as one PDF in /ink/scans');break}
+ case 'tools':{header('TOOLS');const TOOLS=[['Timer','Timer'],['Document scanner','Scan'],['Bluetooth remote','Remote']];list(TOOLS.length,s.toolSel,CONTENT_TOP+4,30,5,(i,y,sel)=>{out+=`<div class="icon${sel?' white':''}" style="left:${TX}px;top:${y+4}px"><svg viewBox="0 0 20 20">${ICONS[TOOLS[i][1]]}</svg></div>`;text(TX+30,y+7,TOOLS[i][0],2,sel);let note=i===0&&s.timer?timerStatus():i===2&&s.lastHost?fit(s.lastHost,16):'';if(note)text(ROW_X+ROW_W-12-note.length*6,y+11,note,1,sel)});footer('Up/down: move   Press: open   Left: back');break}
  case 'remote':{header('REMOTE');text(TX,54,s.remoteConnected?'Connected: '+s.remoteHost:'Pairing / waiting for a host');text(TX,68,s.remoteConnected?'Address a4:c3:f0:12:34:56':s.lastHost?fit('Last host: '+s.lastHost+' (reconnects by itself)',63):'Pair from Bluetooth settings: "Ink Handheld"');let items=['Slide clicker','Music controls','Forget paired hosts'];list(3,s.remoteSel,86,28,4,(i,y,sel)=>text(TX,y+5,items[i],2,sel));footer('Press: choose   Left: back (Bluetooth off)');break}
  case 'slides':{header('SLIDES');text(TX,52,s.remoteConnected?'Connected: '+s.remoteHost:'Pairing / waiting for a host');text((W-30)/2,70,'SLIDE');let n=String(s.slide),z=n.length>2?6:8;text((W-n.length*6*z)/2,86,n,z);let h=s.remoteConnected?(s.showStarted?'Press: black screen (B)':'Press: start the show (F5)'):'Waiting for the host to connect';text((W-h.length*6)/2,166,h);if(s.remoteAction)text((W-s.remoteAction.length*6)/2,184,s.remoteAction);footer('Right/Down: next   Left/Up: previous   Hold 1 s: exit');break}
  case 'music':{header('MUSIC');text(TX,52,s.remoteConnected?'Connected: '+s.remoteHost:'Pairing / waiting for a host');if(s.playing){rect(188,86,14,52,'hl');rect(214,86,14,52,'hl')}else out+=`<svg style="left:188px;top:84px;width:47px;height:57px" viewBox="0 0 47 57"><polygon points="0,0 0,56 46,28" fill="#111"/></svg>`;text(88,108,'< PREV');text(292,108,'NEXT >');text(187,64,'VOL +');text(187,150,'VOL -');if(s.remoteAction)text((W-s.remoteAction.length*12)/2,174,s.remoteAction,2);footer('Press: play/pause  L/R: track  U/D: volume  Hold 1 s: exit');break}
@@ -260,7 +263,7 @@ function move(d){const s=state;if(s.sleeping)return;s.migrated=0;
  case 'log':{let up=d==='up'?1:-1;if(d==='left'){if(s.logField>0)s.logField--;else if(s.activeRoutine.length){s.workoutStart=null;s.activeRoutine=[];s.screen='workoutHub'}else{s.exerciseSel=1;s.screen='exerciseList'}}else if(d==='right')s.logField=Math.min(5,s.logField+1);
   else{const f=s.logField;if(f===0)s.sets=Math.max(1,Math.min(12,s.sets+up));if(f===1)s.reps=Math.max(1,Math.min(50,s.reps+up));if(f===2)s.weight=Math.max(0,s.weight+5*up);if(f===3)s.finalReps=Math.max(1,Math.min(50,s.finalReps+up));if(f===4)s.finalWeight=Math.max(0,s.finalWeight+5*up)}break}
  case 'history':{let n=s.history.length;if(d==='left')s.screen='workoutHub';else if(n&&d==='up')s.sel=wrapIdx(s.sel-1,n);else if(n&&d==='down')s.sel=wrapIdx(s.sel+1,n);break}
- case 'photoHub':if(d==='up'){s.photoMessage='';s.screen='camera'}else if(d==='right'){s.photoIndex=0;s.screen='gallery'}else if(d==='down'){s.scanMessage='Line up the page in the frame';s.screen='scan'}else if(d==='left')goHome('Photos');break;
+ case 'photoHub':if(d==='up'){s.photoMessage='';s.screen='camera'}else if(d==='right'){s.photoIndex=0;s.screen='gallery'}else if(d==='down')openSync('photoHub');else if(d==='left')goHome('Photos');break;
  case 'camera':if(d==='left')s.screen='photoHub';else if(d==='down'||d==='right'){s.photoIndex=0;s.screen='gallery'}break;
  case 'gallery':{let n=s.photos.length;if(d==='left')s.screen='photoHub';else if(n&&d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else if(n&&d==='down')s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
  case 'photoView':{let n=s.photos.length;if(d==='left')s.screen='gallery';else if(d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
@@ -268,19 +271,20 @@ function move(d){const s=state;if(s.sleeping)return;s.migrated=0;
  case 'sync':if(d==='left')closeSync();break;
  case 'settings':if(d==='left')goHome('Settings');else if(d==='up')s.settingsSel=wrapIdx(s.settingsSel-1,4);else if(d==='down')s.settingsSel=wrapIdx(s.settingsSel+1,4);break;
  case 'about':if(d==='left'){s.screen='settings';s.settingsSel=3}break;
- case 'scan':if(d==='left'){if(s.scanPages)s.scanPages=0;s.screen='photoHub'}else if(d==='right'&&s.scanPages){s.scanMessage=`Saved scan-20261129-1405.pdf (${s.scanPages} ${s.scanPages===1?'page':'pages'})`;s.scanPages=0}break;
+ case 'scan':if(d==='left'){if(s.scanPages)s.scanPages=0;s.screen='tools';s.toolSel=1}else if(d==='right'&&s.scanPages){s.scanMessage=`Saved scan-20261129-1405.pdf (${s.scanPages} ${s.scanPages===1?'page':'pages'})`;s.scanPages=0}break;
  case 'scanReview':if(d==='left'){s.scanMessage='Retake: line up the page';s.screen='scan'}else if(d==='right'){s.scanPages++;s.scanMessage=`Saved scan-20261129-1405.pdf (${s.scanPages} ${s.scanPages===1?'page':'pages'})`;s.scanPages=0;s.screen='scan'}break;
- case 'remote':if(d==='left')goHome('Remote');else if(d==='up')s.remoteSel=wrapIdx(s.remoteSel-1,3);else if(d==='down')s.remoteSel=wrapIdx(s.remoteSel+1,3);break;
+ case 'tools':if(d==='left')goHome('Tools');else if(d==='up')s.toolSel=wrapIdx(s.toolSel-1,3);else if(d==='down')s.toolSel=wrapIdx(s.toolSel+1,3);break;
+ case 'remote':if(d==='left'){s.screen='tools';s.toolSel=2}else if(d==='up')s.remoteSel=wrapIdx(s.remoteSel-1,3);else if(d==='down')s.remoteSel=wrapIdx(s.remoteSel+1,3);break;
  case 'slides':if(!s.remoteConnected){s.remoteAction='Not connected';break}if(d==='right'||d==='down')s.slide++;else s.slide=Math.max(1,s.slide-1);s.remoteAction='';break;
  case 'music':if(!s.remoteConnected){s.remoteAction='Not connected';break}s.remoteAction={right:'NEXT TRACK',left:'PREVIOUS TRACK',up:'VOLUME +',down:'VOLUME -'}[d];break;
- case 'timer':{let n=timerMenu().length;if(d==='left')goHome('Timer');else if(d==='up')s.timerSel=wrapIdx(s.timerSel-1,n);else if(d==='down')s.timerSel=wrapIdx(s.timerSel+1,n);break}
+ case 'timer':{let n=timerMenu().length;if(d==='left'){s.screen='tools';s.toolSel=0}else if(d==='up')s.timerSel=wrapIdx(s.timerSel-1,n);else if(d==='down')s.timerSel=wrapIdx(s.timerSel+1,n);break}
  case 'timerSet':if(d==='left'){if(s.setField>0)s.setField--;else s.screen='timer'}else if(d==='right')s.setField=Math.min(2,s.setField+1);else{let k=d==='up'?1:-1;if(s.setField===0)s.setMin=Math.max(0,Math.min(180,s.setMin+k));else if(s.setField===1)s.setSec=(s.setSec+k+60)%60}break;
  case 'timerRun':{let t=s.timer;if(d==='left'){s.screen='timer';s.timerSel=0}else if(!t)break;else if(t.finished){if(d==='right')Object.assign(t,{accum:0,anchor:Date.now(),running:true,finished:false})}else if(d==='right'){if(t.mode==='pomodoro')timerStart('pomodoro',25*60000);else Object.assign(t,{accum:0,anchor:Date.now(),running:true})}else if(d==='up'&&t.mode==='countdown')t.duration+=60000;else if(d==='down'){s.timer=null;s.screen='timer';s.timerSel=0}break}
  }
  render()}
 function press(){const s=state;if(s.sleeping){wakeDevice();return}s.migrated=0;
  switch(s.screen){
- case 'home':{const to={Today:'today',Reader:'readerList',Workout:'workoutHub',Timer:s.timer?'timerRun':'timer',Photos:'photoHub',Remote:'remote',Notifications:'notifications',Settings:'settings'}[HOME[s.sel]];if(HOME[s.sel]==='Sync')openSync('home');else{if(to==='remote'){s.remoteSel=0;setTimeout(()=>{if(state.screen==='remote'||state.screen==='slides'||state.screen==='music'){state.remoteConnected=true;state.remoteHost=state.lastHost||'Pixel 9';state.lastHost=state.remoteHost;render()}},2500)}s.screen=to;s.sel=0;s.settingsSel=0;s.timerSel=0}break}
+ case 'home':{const to={Today:'today',Reader:'readerList',Workout:'workoutHub',Tools:'tools',Photos:'photoHub',Notifications:'notifications',Settings:'settings'}[HOME[s.sel]];if(HOME[s.sel]==='Sync')openSync('home');else{if(false){setTimeout(()=>{if(state.screen==='remote'||state.screen==='slides'||state.screen==='music'){state.remoteConnected=true;state.remoteHost=state.lastHost||'Pixel 9';state.lastHost=state.remoteHost;render()}},2500)}s.screen=to;s.sel=0;s.settingsSel=0;s.timerSel=0}break}
  case 'today':if(!s.goals.length)openSync('today');else if(s.sel<s.goals.length)s.goals[s.sel].d=!s.goals[s.sel].d;else{s.goals=s.goals.filter(g=>!g.d);s.sel=Math.min(s.sel,s.goals.length)}break;
  case 'readerList':if(!books.length)openSync('readerList');else{s.bookIndex=s.sel;let b=book();s.page=b.bookmarks.length?b.bookmarks[b.bookmarks.length-1]:0;s.readerNote='';s.screen='readerPage'}break;
  case 'readerPage':s.screen='readerTools';break;
@@ -300,6 +304,7 @@ function press(){const s=state;if(s.sleeping){wakeDevice();return}s.migrated=0;
  case 'about':s.screen='settings';s.settingsSel=3;break;
  case 'scan':s.screen='scanReview';break;
  case 'scanReview':s.scanPages++;s.scanMessage=`Page ${s.scanPages} kept`;s.screen='scan';break;
+ case 'tools':if(s.toolSel===0){s.screen=s.timer?'timerRun':'timer';s.timerSel=0}else if(s.toolSel===1){s.scanMessage='Line up the page in the frame';s.screen='scan'}else{s.remoteSel=0;s.screen='remote';setTimeout(()=>{if(['remote','slides','music'].includes(state.screen)){state.remoteConnected=true;state.remoteHost=state.lastHost||'Pixel 9';state.lastHost=state.remoteHost;render()}},2500)}break;
  case 'remote':if(s.remoteSel===0){Object.assign(s,{slide:1,showStarted:false,remoteAction:'',screen:'slides'})}else if(s.remoteSel===1){s.remoteAction='';s.screen='music'}else{s.lastHost='';s.remoteConnected=false}break;
  case 'slides':if(!s.remoteConnected){s.remoteAction='Not connected';break}s.remoteAction=s.showStarted?'Sent B (black screen)':'Sent F5 (start)';s.showStarted=true;break;
  case 'music':if(!s.remoteConnected){s.remoteAction='Not connected';break}s.playing=!s.playing;s.remoteAction=s.playing?'PLAY':'PAUSE';break;

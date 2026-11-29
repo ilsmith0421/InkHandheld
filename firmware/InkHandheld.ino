@@ -202,7 +202,8 @@ enum Screen {
   SCREEN_SCAN_REVIEW,
   SCREEN_REMOTE,
   SCREEN_REMOTE_SLIDES,
-  SCREEN_REMOTE_MUSIC
+  SCREEN_REMOTE_MUSIC,
+  SCREEN_TOOLS
 };
 
 enum InputEvent {
@@ -220,8 +221,15 @@ Screen currentScreen = SCREEN_HOME;
 int selectedIndex = 0;
 int fullRefreshCountdown = 0;
 
-enum HomeItem { HOME_TODAY, HOME_READER, HOME_WORKOUT, HOME_TIMER, HOME_PHOTOS, HOME_REMOTE, HOME_NOTIFICATIONS, HOME_SYNC, HOME_SETTINGS, HOME_COUNT };
-const char* const homeItems[HOME_COUNT] = {"Today", "Reader", "Workout", "Timer", "Photos", "Remote", "Notifications", "Sync", "Settings"};
+enum HomeItem { HOME_TODAY, HOME_READER, HOME_WORKOUT, HOME_TOOLS, HOME_PHOTOS, HOME_NOTIFICATIONS, HOME_SYNC, HOME_SETTINGS, HOME_COUNT };
+const char* const homeItems[HOME_COUNT] = {"Today", "Reader", "Workout", "Tools", "Photos", "Notifications", "Sync", "Settings"};
+// Tools: one home item for the utilities; add new ones here.
+enum ToolItem { TOOL_TIMER, TOOL_SCAN, TOOL_REMOTE, TOOL_COUNT };
+const char* const toolItems[TOOL_COUNT] = {"Timer", "Document scanner", "Bluetooth remote"};
+// Icons, shared by the Home and Tools lists.
+enum Icon { ICON_TODAY, ICON_READER, ICON_WORKOUT, ICON_TOOLS, ICON_PHOTOS, ICON_NOTIFICATIONS, ICON_SYNC, ICON_SETTINGS,
+            ICON_TIMER, ICON_SCAN, ICON_REMOTE };
+const Icon toolIcons[TOOL_COUNT] = {ICON_TIMER, ICON_SCAN, ICON_REMOTE};
 Screen syncReturnScreen = SCREEN_HOME;  // where Sync goes back to
 
 struct Goal {
@@ -301,7 +309,7 @@ uint8_t photoBW[PHOTO_BW_BYTES];
 bool photoBWValid = false;
 String photoMessage;              // camera footer: last save result
 
-// Document scanner state (Photos > Scan).
+// Document scanner state (Tools > Document scanner).
 struct ScanQuad {
   float x[4], y[4];  // corners in source pixels: top-left, top-right, bottom-right, bottom-left
   bool found;        // false: no page found, the quad is the whole frame
@@ -571,6 +579,10 @@ void drawTimerSet();
 void drawTimerRun();
 void drawPhotoTag(int x, int y, const String& text);
 void goHome(HomeItem item);
+void goTools(ToolItem item);
+void drawHeader(const char* title);
+String timerStatusText();
+void drawIcon(int item, int x, int y, uint16_t color);
 void openSync(Screen returnTo);
 void closeSync();
 uint64_t storageFreeBytes();
@@ -624,7 +636,7 @@ small{color:#555}.status{font-family:ui-monospace,monospace;background:#111;colo
 </div>
 <div class="card">
   <h2>Scans</h2>
-  <small>Documents from Photos &gt; Scan, as PDF (one file per scan) and a BMP of each page.</small>
+  <small>Documents from Tools &gt; Document scanner, as PDF (one file per scan) and a BMP of each page.</small>
   <div id="scans" style="margin-top:12px"></div>
 </div>
 <div class="card">
@@ -886,6 +898,44 @@ void goHome(HomeItem item) {
   selectedIndex = item;
 }
 
+void goTools(ToolItem item) {
+  currentScreen = SCREEN_TOOLS;
+  selectedIndex = item;
+}
+
+void openTool(int item) {
+  if (item == TOOL_TIMER) {
+    currentScreen = timerActive() ? SCREEN_TIMER_RUN : SCREEN_TIMER;
+    selectedIndex = 0;
+  } else if (item == TOOL_SCAN) {
+    currentScreen = SCREEN_SCAN;
+    scanMessage = "Line up the page in the frame";
+    photoBWValid = false;
+    lastScanPreviewAt = 0;
+    fullRefreshCountdown = min(fullRefreshCountdown, CAMERA_FULL_REFRESH_EVERY);
+  } else if (item == TOOL_REMOTE) {
+    currentScreen = SCREEN_REMOTE;
+    selectedIndex = 0;
+    remoteStart();
+  }
+}
+
+// The Tools list: the same row style and icons as Home, so more tools can join it.
+void drawTools() {
+  drawHeader("TOOLS");
+  drawList(TOOL_COUNT, selectedIndex, CONTENT_TOP + 4, 30, 5, [](int i, int y, bool sel) {
+    drawIcon(toolIcons[i], TEXT_MARGIN_X, y + 4, sel ? GxEPD_WHITE : GxEPD_BLACK);
+    ui.setTextSize(2);
+    ui.setCursor(TEXT_MARGIN_X + 30, y + 7);
+    ui.print(toolItems[i]);
+    ui.setTextSize(1);
+    String note = i == TOOL_TIMER && timerActive() ? timerStatusText() : (i == TOOL_REMOTE && remoteLastHost.length() ? fitText(remoteLastHost, 16) : String(""));
+    ui.setCursor(ROW_X + ROW_W - 12 - note.length() * 6, y + 11);
+    ui.print(note);
+  });
+  drawFooter("Up/down: move   Press: open   Left: back");
+}
+
 // Sync can be opened from Home or from an empty screen; leaving it returns there.
 void openSync(Screen returnTo) {
   syncReturnScreen = returnTo;
@@ -923,9 +973,8 @@ void handleInput(InputEvent ev) {
           case HOME_TODAY: currentScreen = SCREEN_GOALS; selectedIndex = 0; break;
           case HOME_READER: scanBooks(); currentScreen = SCREEN_READER_LIST; selectedIndex = 0; break;
           case HOME_WORKOUT: currentScreen = SCREEN_WORKOUT_HUB; break;
-          case HOME_TIMER: currentScreen = timerActive() ? SCREEN_TIMER_RUN : SCREEN_TIMER; selectedIndex = 0; break;
+          case HOME_TOOLS: currentScreen = SCREEN_TOOLS; selectedIndex = 0; break;
           case HOME_PHOTOS: currentScreen = SCREEN_PHOTO_HUB; break;
-          case HOME_REMOTE: currentScreen = SCREEN_REMOTE; selectedIndex = 0; remoteStart(); break;
           case HOME_NOTIFICATIONS: loadNotifications(); currentScreen = SCREEN_NOTIFICATIONS; selectedIndex = 0; break;
           case HOME_SYNC: openSync(SCREEN_HOME); break;
           case HOME_SETTINGS: currentScreen = SCREEN_SETTINGS; selectedIndex = 0; break;
@@ -1190,11 +1239,7 @@ void handleInput(InputEvent ev) {
         photoIndex = 0;
         currentScreen = SCREEN_GALLERY;
       } else if (ev == INPUT_DOWN) {
-        currentScreen = SCREEN_SCAN;
-        scanMessage = "Line up the page in the frame";
-        photoBWValid = false;
-        lastScanPreviewAt = 0;
-        fullRefreshCountdown = min(fullRefreshCountdown, CAMERA_FULL_REFRESH_EVERY);
+        openSync(SCREEN_PHOTO_HUB);
       } else if (ev == INPUT_LEFT) {
         goHome(HOME_PHOTOS);
       }
@@ -1275,6 +1320,14 @@ void handleInput(InputEvent ev) {
         if (selectedIndex == 2) reloadStorage();
         if (selectedIndex == 3) { currentScreen = SCREEN_ABOUT; selectedIndex = 0; }
       }
+      render(false);
+      break;
+
+    case SCREEN_TOOLS:
+      if (ev == INPUT_LEFT) goHome(HOME_TOOLS);
+      else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + TOOL_COUNT) % TOOL_COUNT;
+      else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % TOOL_COUNT;
+      else if (ev == INPUT_SELECT) openTool(selectedIndex);
       render(false);
       break;
 
@@ -1444,54 +1497,67 @@ void drawHeader(const char* title) {
   ui.setTextSize(1);
 }
 
-void drawHomeIcon(int item, int x, int y, uint16_t color) {
-  if (item == HOME_TODAY) {  // calendar
+void drawIcon(int item, int x, int y, uint16_t color) {
+  if (item == ICON_TODAY) {  // calendar
     ui.drawRect(x, y + 1, 16, 15, color);
     ui.drawFastHLine(x, y + 5, 16, color);
     ui.drawFastVLine(x + 4, y - 1, 5, color);
     ui.drawFastVLine(x + 11, y - 1, 5, color);
-  } else if (item == HOME_READER) {  // open book
+  } else if (item == ICON_READER) {  // open book
     ui.drawRect(x, y + 1, 16, 14, color);
     ui.drawFastVLine(x + 8, y + 2, 12, color);
     ui.drawLine(x + 2, y + 4, x + 6, y + 5, color);
     ui.drawLine(x + 10, y + 5, x + 14, y + 4, color);
-  } else if (item == HOME_WORKOUT) {  // dumbbell
+  } else if (item == ICON_WORKOUT) {  // dumbbell
     ui.drawFastHLine(x + 3, y + 8, 11, color);
     ui.drawRect(x, y + 4, 3, 9, color);
     ui.drawRect(x + 14, y + 4, 3, 9, color);
     ui.drawFastVLine(x + 4, y + 6, 5, color);
     ui.drawFastVLine(x + 12, y + 6, 5, color);
-  } else if (item == HOME_TIMER) {  // stopwatch
+  } else if (item == ICON_TIMER) {  // stopwatch
     ui.drawCircle(x + 8, y + 10, 6, color);
     ui.drawFastHLine(x + 6, y + 1, 5, color);
     ui.drawFastVLine(x + 8, y + 2, 2, color);
     ui.drawLine(x + 8, y + 10, x + 8, y + 6, color);
     ui.drawLine(x + 8, y + 10, x + 11, y + 10, color);
-  } else if (item == HOME_REMOTE) {  // Bluetooth rune
+  } else if (item == ICON_REMOTE) {  // Bluetooth rune
     ui.drawLine(x + 8, y + 1, x + 8, y + 16, color);
     ui.drawLine(x + 8, y + 1, x + 12, y + 5, color);
     ui.drawLine(x + 12, y + 5, x + 4, y + 12, color);
     ui.drawLine(x + 8, y + 16, x + 12, y + 12, color);
     ui.drawLine(x + 12, y + 12, x + 4, y + 5, color);
-  } else if (item == HOME_PHOTOS) {  // camera
+  } else if (item == ICON_TOOLS) {  // wrench
+    ui.drawCircle(x + 12, y + 5, 4, color);
+    ui.fillRect(x + 12, y + 1, 5, 4, color == GxEPD_BLACK ? GxEPD_WHITE : GxEPD_BLACK);
+    for (int t = -1; t <= 1; t++) ui.drawLine(x + 9 + t, y + 8, x + 2 + t, y + 15, color);
+  } else if (item == ICON_SCAN) {  // page with scan corners
+    ui.drawRect(x + 4, y + 2, 10, 14, color);
+    ui.drawFastHLine(x + 6, y + 6, 6, color);
+    ui.drawFastHLine(x + 6, y + 9, 6, color);
+    ui.drawFastHLine(x + 6, y + 12, 4, color);
+    ui.drawFastHLine(x, y, 3, color);
+    ui.drawFastVLine(x, y, 3, color);
+    ui.drawFastHLine(x + 15, y + 17, 3, color);
+    ui.drawFastVLine(x + 17, y + 15, 3, color);
+  } else if (item == ICON_PHOTOS) {  // camera
     ui.drawRoundRect(x, y + 3, 17, 13, 2, color);
     ui.drawRect(x + 4, y + 1, 6, 3, color);
     ui.drawCircle(x + 8, y + 9, 3, color);
-  } else if (item == HOME_NOTIFICATIONS) {  // bell
+  } else if (item == ICON_NOTIFICATIONS) {  // bell
     ui.drawLine(x + 4, y + 12, x + 4, y + 6, color);
     ui.drawLine(x + 12, y + 12, x + 12, y + 6, color);
     ui.drawCircle(x + 8, y + 6, 4, color);
     ui.fillRect(x + 5, y + 6, 7, 6, color == GxEPD_BLACK ? GxEPD_WHITE : GxEPD_BLACK);
     ui.drawFastHLine(x + 2, y + 12, 13, color);
     ui.drawFastHLine(x + 7, y + 14, 3, color);
-  } else if (item == HOME_SYNC) {  // phone with signal arcs
+  } else if (item == ICON_SYNC) {  // phone with signal arcs
     ui.drawRoundRect(x + 1, y + 2, 8, 13, 2, color);
     ui.drawPixel(x + 5, y + 12, color);
     ui.drawLine(x + 12, y + 5, x + 13, y + 8, color);
     ui.drawLine(x + 13, y + 8, x + 12, y + 11, color);
     ui.drawLine(x + 15, y + 3, x + 16, y + 8, color);
     ui.drawLine(x + 16, y + 8, x + 15, y + 13, color);
-  } else if (item == HOME_SETTINGS) {  // gear
+  } else if (item == ICON_SETTINGS) {  // gear
     ui.drawCircle(x + 8, y + 8, 5, color);
     ui.drawCircle(x + 8, y + 8, 2, color);
     for (int a = 0; a < 8; a++) {
@@ -1512,7 +1578,7 @@ void drawHomeMenu() {
     uint16_t fg = selected ? GxEPD_WHITE : GxEPD_BLACK;
     if (selected) ui.fillRoundRect(ROW_X, y, ROW_W, rowH - 1, 4, GxEPD_BLACK);
     ui.setTextColor(fg);
-    drawHomeIcon(i, TEXT_MARGIN_X, y + (rowH - 18) / 2, fg);
+    drawIcon(i, TEXT_MARGIN_X, y + (rowH - 18) / 2, fg);  // home items use the first icons in order
     ui.setTextSize(2);
     ui.setCursor(TEXT_MARGIN_X + 30, y + (rowH - 15) / 2);
     ui.print(homeItems[i]);
@@ -2167,7 +2233,7 @@ void drawCurrentScreen() {
 
     case SCREEN_PHOTO_HUB: {
       drawHeader("PHOTOS");
-      drawWheel("CAMERA", "GALLERY", "SCAN", "EXIT", "PHOTO");
+      drawWheel("CAMERA", "GALLERY", "PHONE SYNC", "EXIT", "PHOTO");
       drawFooter("Push a direction to select");
       break;
     }
@@ -2250,6 +2316,10 @@ void drawCurrentScreen() {
       drawFooter("Press: choose   Left: back   Hold anywhere: sleep");
       break;
     }
+
+    case SCREEN_TOOLS:
+      drawTools();
+      break;
 
     case SCREEN_REMOTE:
       drawRemoteMenu();
@@ -3766,7 +3836,7 @@ void drawTimerRun() {
 void handleTimerInput(InputEvent ev) {
   if (currentScreen == SCREEN_TIMER) {
     int count = timerMenuCount();
-    if (ev == INPUT_LEFT) goHome(HOME_TIMER);
+    if (ev == INPUT_LEFT) goTools(TOOL_TIMER);
     else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + count) % count;
     else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % count;
     else if (ev == INPUT_SELECT) timerMenuSelect(selectedIndex);
@@ -4527,7 +4597,7 @@ void leaveScanner() {
   free(scanPageBits);
   scanPageBits = nullptr;
   stopCamera();
-  currentScreen = SCREEN_PHOTO_HUB;
+  goTools(TOOL_SCAN);
 }
 
 // Live view: the frame on the left with the detected page outlined, status on the right.
@@ -4897,7 +4967,7 @@ void handleRemoteInput(InputEvent ev) {
   if (currentScreen == SCREEN_REMOTE) {
     if (ev == INPUT_LEFT) {
       remoteStop();
-      goHome(HOME_REMOTE);
+      goTools(TOOL_REMOTE);
     } else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + REMOTE_MENU_COUNT) % REMOTE_MENU_COUNT;
     else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % REMOTE_MENU_COUNT;
     else if (ev == INPUT_SELECT || ev == INPUT_MEDIUM_PRESS) {
