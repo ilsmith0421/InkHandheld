@@ -35,7 +35,7 @@
  "inner_wall_line_width": "0.45",
  "inner_wall_speed": "40",
  "raft_layers": "0",
- "seam_position": "back",
+ "seam_position": "aligned",
  "skirt_distance": "2",
  "skirt_height": "1",
  "minimum_sparse_infill_area": "15",
@@ -138,5 +138,7 @@
  "wipe_tower_wall_type": "rib",
  "internal_bridge_speed": "100%",
  "skirt_speed": "30",
- "brim_type": "outer_only"
+ "brim_type": "outer_only",
+ "small_perimeter_speed": "50%",
+ "small_perimeter_threshold": "0"
 }

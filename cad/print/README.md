@@ -37,8 +37,8 @@ Leave it on the bed and set the parts straight down inside the outlines.
 
 Source: `cad/knob.py` (`python knob.py` writes both sizes; STEP/STL in `cad/out/knob*.step|stl`, renders
 `knob*_preview.png`, `knob*_on_frame.png`, `knob*_clearance.png`). Process profile: `orca-profiles/process_knob.json`
-(0.12 mm layers, 0.2 mm first layer, 4 walls, 100 % infill, outer brim 4 mm, no supports; machine and
-filament profiles as above: 210 °C / 60 °C bed).
+(0.12 mm layers, 0.2 mm first layer, 4 walls, 100 % infill, outer-only brim 4 mm, no supports, aligned seam,
+slow outer and small perimeters; machine and filament profiles as above: 210 °C / 60 °C bed).
 
 Two sizes. Pick the one that matches your blade:
 
@@ -49,10 +49,10 @@ Two sizes. Pick the one that matches your blade:
 
 | File | What | Time | Filament |
 |---|---|---|---|
-| `InkHandheld_knob_low_fit_set_Neptune2_PLA+_0.12mm.gcode` | Tall standard + low tight / standard / loose + socket gauge | ~47 min | 3.2 g |
-| `InkHandheld_knob_fit_set_Neptune2_PLA+_0.12mm.gcode` | Tall tight / standard / loose + socket gauge | ~58 min | 4.2 g |
+| `InkHandheld_knob_low_fit_set_Neptune2_PLA+_0.12mm.gcode` | Tall standard + low tight / standard / loose + socket gauge | ~45 min | 3.0 g |
+| `InkHandheld_knob_fit_set_Neptune2_PLA+_0.12mm.gcode` | Tall tight / standard / loose + socket gauge | ~57 min | 4.1 g |
 | `InkHandheld_knob_Neptune2_PLA+_0.12mm.gcode` | One tall standard knob | ~13 min | 1.0 g |
-| `InkHandheld_knob_low_Neptune2_PLA+_0.12mm.gcode` | One low standard knob | ~5 min | 0.35 g |
+| `InkHandheld_knob_low_Neptune2_PLA+_0.12mm.gcode` | One low standard knob | ~6 min | 0.35 g |
 
 Each `.gcode` has a matching `.3mf` (`InkHandheld_knob*.3mf`) with the same plate and settings.
 
@@ -66,15 +66,36 @@ disc would hit the chamfer at full tilt, or need a flatter underside that can't 
 the dish and rings come out as fine 0.12 mm steps (extra grip), and the underside cone needs no support. The bed
 contact is only the cone tip (5.6 mm tall knob, 4.6 mm low knob), so keep the brim. Peel it off afterwards.
 
-**Fit.** Socket = blade + clearance in each direction (nominal blade 1.25 x 0.95 mm):
-tight +0.05, standard +0.15, loose +0.25 mm. Dimples on the underside cone mark them: 1 tight, 2 standard, 3 loose.
-This is the same for both sizes. The gauge bar has six sockets: -0.05, +0.05, +0.15, +0.25, +0.40, +0.60 mm,
-with 1 to 6 notches on its top edge.
+**Fit.** The blade measures **1.99 x 1.30 mm** (Ian, calipers, 2026-11-29). Socket = blade + clearance in each
+direction; the same for both sizes:
+
+| Variant | Socket | Mark (dimples under the cone) |
+|---|---|---|
+| tight | 2.04 x 1.35 mm | 1 |
+| standard | 2.14 x 1.45 mm | 2 |
+| loose | 2.24 x 1.55 mm | 3 |
+
+The gauge bar has six sockets with 1 to 6 notches on its top edge: -0.05, +0.05, +0.10, +0.15, +0.25 and
++0.40 mm, which is 1.94 x 1.25 up to 2.39 x 1.70 mm.
 1. Push the blade into the gauge sockets (stick held still) and find the snug one.
 2. Press the matching knob straight down until it seats on the blade tip. Don't twist it, and don't lever it sideways.
    Too tight to seat: use the next looser one. Wobbles or pulls off: the next tighter one, or a drop of glue.
-3. If the snug gauge socket is +0.40 or +0.60, the blade is bigger than estimated. Set `BLADE_W`/`BLADE_T` in
-   `knob.py`, re-run it, and re-slice with `process_knob.json`.
+3. If the snug gauge socket is outside the knob variants (+0.05 to +0.25), set `SOCKET_CLR`/`VARIANTS` in
+   `knob.py` to it, re-run, and re-slice with `process_knob.json`.
+
+**Print accuracy at the socket.**
+- *Undersize small holes:* Orca's hole XY compensation is left at 0, so the toolpaths follow the model.
+  FDM holes usually come out about 0.1 to 0.15 mm small, and the variants bracket that. Standard (+0.15) is meant
+  to come out snug; the gauge shows which way your printer goes.
+- *Elephant's foot:* the socket opens on the bed. A 0.35 mm x 45° lead-in chamfer at the mouth plus Orca's
+  0.15 mm first-layer compensation keep it open. In the sliced G-code the opening is 2.84 x 2.22 mm on the
+  first layer (standard knob), 2.31 x 1.62 on the second, and exactly 2.14 x 1.45 from the third layer up.
+- *Brim:* outer-only, so it can't reach into the socket. The G-code shows no extrusion inside the opening.
+- *Socket end:* the blade seats at the designed depth. Above that, a 0.3 mm x 45° chamfered roof leaves only a
+  0.8 mm wide flat bridge, so there is no sagging ceiling to stop the blade. The roof zone is the 0.3 mm extra
+  depth. A seat that is free to slide would leave the knob's height, and so its clearance, undefined.
+- *Corners:* round reliefs in the four corners clear the blade's sharp edges. The seam is "aligned" (sharp
+  corners, kept off the flats). Outer and small perimeters run slow.
 
 **Trimming the blade for the low knob.**
 1. Measure the blade tip height above the frame's top face with the joystick screwed in and at rest
@@ -105,7 +126,7 @@ with 1 to 6 notches on its top edge.
 | stick off-centre allowed at 25° + press | 1.3 mm | 0.5 mm |
 
 **Check before printing** (values marked `MEASURE` in `knob.py`; re-run it after changing them; it prints the tables):
-- Blade cross-section (1.25 x 0.95 mm, from photos) and blade-tip height above the frame (6.7 mm untrimmed;
+- Blade-tip height above the frame (6.7 mm untrimmed, from photos;
   `TIP_Z_LOW` 3.1 mm after trimming). The tall knob keeps >= 0.5 mm only if the untrimmed tip is no more than
   0.6 mm lower than assumed.
 - With the joystick screwed down, the blade must be centred in the 18 mm frame hole: within 1.3 mm for the tall

@@ -33,7 +33,7 @@ MODULE_TOP = -2.0               # module metal plate: 0.5 below the plate's inne
 MODULE_HOLE_D = 6.8             # MEASURE round hole in the module plate around the stem
 
 # --------------------------------------------------------------- stick (MEASURE)
-BLADE_W, BLADE_T = 1.25, 0.95   # MEASURE blade cross-section (photo: ~1.2 x ~1.0)
+BLADE_W, BLADE_T = 1.99, 1.30   # blade cross-section, measured by Ian with calipers 2026-11-29
 TIP_Z = 6.7                     # MEASURE untrimmed blade tip above the frame top (photo: ~6.7)
 TIP_Z_LOW = 3.1                 # MEASURE trimmed blade tip above the frame top (cut TIP_Z - TIP_Z_LOW off)
 PIVOT_Z = -5.0                  # MEASURE gimbal centre, ~3 mm under the module plate
@@ -45,7 +45,8 @@ MIN_CLEAR = 0.5                 # required clearance at full tilt + full press
 SOCKET_CLR = 0.15               # socket = blade + this (each dimension, total)
 VARIANTS = {"tight": 0.05, "std": 0.15, "loose": 0.25}
 CORNER_RELIEF_D = 0.5           # round reliefs in the socket corners (sharp blade corners)
-MOUTH_CHAMFER = 0.4
+MOUTH_CHAMFER = 0.35             # 45 deg lead-in at the socket opening (eats the first-layer squish)
+ROOF_H = 0.3                    # 45 deg chamfered roof above the seat instead of a flat bridge
 BOSS_CHAMFER = 0.3
 
 
@@ -87,6 +88,38 @@ LOW = Spec("knob_low", TIP_Z_LOW, floor=0.9, r_top=5.6, dish_r=4.3, dish_depth=0
            top_fillet=0.5, low_mark=True)
 
 
+def frustum(a1, b1, z1, a2, b2, z2):
+    """Rectangular frustum: a1 x b1 at z1 lofted to a2 x b2 at z2."""
+    with BuildPart() as bp:
+        with BuildSketch(Plane.XY.offset(z1)):
+            Rectangle(a1, b1)
+        with BuildSketch(Plane.XY.offset(z2)):
+            Rectangle(a2, b2)
+        loft()
+    return bp.part
+
+
+def socket_cutter(w, t, z0, seat, mouth_r, up=True):
+    """Blade socket of w x t from the opening at z0 to the seat (the blade tip rests here).
+    Corner reliefs keep FDM-rounded corners off the blade's sharp edges. Beyond the seat a
+    ROOF_H x 45 deg chamfered roof replaces a flat bridge (no sag that could stop the blade).
+    At the opening a MOUTH_CHAMFER x 45 deg lead-in, clipped to mouth_r so the wall stays solid,
+    takes up the first-layer squish (elephant's foot). up=False: socket opens upward from seat."""
+    s = 1 if up else -1
+    depth = abs(seat - z0)
+    zc = (z0 + seat) / 2 - s * 0.5
+    cut = Pos(0, 0, zc) * Box(w, t, depth + 1)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cut += Pos(sx * (w / 2 - 0.1), sy * (t / 2 - 0.1), zc) * Cylinder(CORNER_RELIEF_D / 2, depth + 1)
+    r = ROOF_H
+    cut += frustum(w, t, seat, w - 2 * r, t - 2 * r, seat + s * r)
+    m = MOUTH_CHAMFER
+    mouth = frustum(w + 2 * m, t + 2 * m, z0 - s * 0.01, w, t, z0 + s * m)
+    cut += mouth & Pos(0, 0, z0) * Cylinder(mouth_r, 2 * m + 0.1)
+    return cut
+
+
 def make_knob(sp, clr=SOCKET_CLR, marks=0):
     with BuildSketch(Plane.XZ) as sk:
         Polygon(*sp.profile(), align=None)
@@ -109,17 +142,8 @@ def make_knob(sp, clr=SOCKET_CLR, marks=0):
         body -= Pos(rr * math.cos(a), rr * math.sin(a), (sp.edge_z + sp.top_z) / 2 + 0.5) * Cylinder(
             sp.flute_d / 2, sp.top_z - sp.edge_z + 1.0)
 
-    # socket: blind, bottom = blade tip, corner reliefs, lead-in chamfer
-    w, t = BLADE_W + clr, BLADE_T + clr
-    depth = sp.tip_z - sp.boss_z
-    zc = sp.boss_z + depth / 2 - 0.5
-    body -= Pos(0, 0, zc) * Box(w, t, depth + 1)
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            body -= Pos(sx * (w / 2 - 0.1), sy * (t / 2 - 0.1), zc) * Cylinder(CORNER_RELIEF_D / 2, depth + 1)
-    m = MOUTH_CHAMFER
-    body -= Pos(0, 0, sp.boss_z - 0.01) * Cone(math.hypot(w, t) / 2 + m, math.hypot(w, t) / 2 * 0.6, m + 0.01,
-                                              align=(Align.CENTER, Align.CENTER, Align.MIN))
+    # socket: blind, seat = blade tip, corner reliefs, 45 deg roof, lead-in chamfer at the bed
+    body -= socket_cutter(BLADE_W + clr, BLADE_T + clr, sp.boss_z, sp.tip_z, sp.boss_r - BOSS_CHAMFER - 0.45)
 
     # size marks: 1-3 dimples on the underside cone
     rm = 5.6 if not sp.low_mark else (sp.boss_r + sp.r_top) / 2
@@ -134,19 +158,15 @@ def make_knob(sp, clr=SOCKET_CLR, marks=0):
 
 
 def make_gauge():
-    """Socket gauge: one bar, six sockets from -0.05 to +0.60 over the nominal blade."""
-    clrs = [-0.05, 0.05, 0.15, 0.25, 0.40, 0.60]
+    """Socket gauge: one bar, six sockets from -0.05 to +0.40 over the nominal blade."""
+    clrs = [-0.05, 0.05, 0.10, 0.15, 0.25, 0.40]
     pitch, h = 5.0, 6.0
     bar = Pos(0, 0, h / 2) * Box(pitch * len(clrs) + 2, 6.0, h)
     bar = fillet(bar.edges().filter_by(Axis.Z), 1.0)
     for i, c in enumerate(clrs):
         x = (i - (len(clrs) - 1) / 2) * pitch
         w, t = BLADE_W + c, BLADE_T + c
-        bar -= Pos(x, 0, h / 2 + 1.0) * Box(w, t, h)            # 5 mm deep, open at the top
-        for sx in (-1, 1):
-            for sy in (-1, 1):
-                bar -= Pos(x + sx * (w / 2 - 0.1), sy * (t / 2 - 0.1), h / 2 + 1.0) * Cylinder(
-                    CORNER_RELIEF_D / 2, h)
+        bar -= Pos(x, 0, 0) * socket_cutter(w, t, h, 1.0, 2.4, up=False)   # 5 mm deep, open at the top
         for k in range(i + 1):                                   # i+1 notches on the front face
             bar -= Pos(x + (k - i / 2) * 0.7, -3.0, h - 0.6) * Box(0.35, 0.8, 1.4)
     return bar, clrs
