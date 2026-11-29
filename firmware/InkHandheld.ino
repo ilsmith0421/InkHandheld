@@ -299,14 +299,15 @@ int photoIndex = 0;
 bool cameraInitialized = false;
 unsigned long lastCameraPreviewAt = 0;
 const unsigned long CAMERA_PREVIEW_INTERVAL_MS = 1000;
-// Every photo has a full-screen e-paper version (/ink/thumbs/<name>.bin), used by the viewer,
-// the camera preview and the lock screen.
+// The photo on screen (viewer, camera preview, lock screen), at most the panel's size.
+// Each photo has fill, fit and thumb versions on the card (see PHOTO SIZES).
 static const int PHOTO_W = 416;
 static const int PHOTO_H = 240;
-static const int PHOTO_BW_BYTES = (PHOTO_W * PHOTO_H + 7) / 8;
-#define PHOTO_BW_MAGIC "INK2"
+static const int PHOTO_BW_BYTES = (PHOTO_W + 7) / 8 * PHOTO_H;
 uint8_t photoBW[PHOTO_BW_BYTES];
+int photoBWW = PHOTO_W, photoBWH = PHOTO_H;  // size of the image in photoBW
 bool photoBWValid = false;
+bool photoViewFill = false;       // viewer: false = whole photo (letterboxed), true = fill (cropped)
 String photoMessage;              // camera footer: last save result
 
 // Document scanner state (Tools > Document scanner).
@@ -518,9 +519,12 @@ void stopCamera();
 bool capturePhoto();
 bool capturePreviewFrame();
 void renderCameraPreview();
-bool loadPhotoThumbnail(int index);
+bool loadPhotoView(int index);
 void drawPhotoScreen();
+void drawPhotoCentered();
+void drawGalleryGrid();
 bool jpegSize(const uint8_t* jpg, size_t len, int& w, int& h);
+uint8_t* decodeJpegGray(const uint8_t* jpg, size_t len, esp_jpeg_image_scale_t scale, int& w, int& h);
 void openBook(int index);
 void loadReaderPage(uint32_t offset, bool recordPrevious);
 void loadReaderBookmarks();
@@ -1268,10 +1272,11 @@ void handleInput(InputEvent ev) {
         currentScreen = SCREEN_PHOTO_HUB;
       } else if (ev == INPUT_UP && photoCount) {
         photoIndex = (photoIndex - 1 + photoCount) % photoCount;
-      } else if (ev == INPUT_DOWN && photoCount) {
+      } else if ((ev == INPUT_DOWN || ev == INPUT_RIGHT) && photoCount) {
         photoIndex = (photoIndex + 1) % photoCount;
       } else if (ev == INPUT_SELECT && photoCount) {
-        loadPhotoThumbnail(photoIndex);  // shows "could not be read" if it fails
+        photoViewFill = false;
+        loadPhotoView(photoIndex);  // shows "could not be read" if it fails
         currentScreen = SCREEN_PHOTO_VIEW;
       }
       render(false);
@@ -1280,11 +1285,14 @@ void handleInput(InputEvent ev) {
     case SCREEN_PHOTO_VIEW:
       if (ev == INPUT_LEFT) {
         currentScreen = SCREEN_GALLERY;
-      } else if ((ev == INPUT_UP || ev == INPUT_DOWN || ev == INPUT_RIGHT) && photoCount) {
+      } else if ((ev == INPUT_UP || ev == INPUT_DOWN) && photoCount) {
         if (ev == INPUT_UP) photoIndex = (photoIndex - 1 + photoCount) % photoCount;
         else photoIndex = (photoIndex + 1) % photoCount;
-        loadPhotoThumbnail(photoIndex);
+        loadPhotoView(photoIndex);
       } else if (ev == INPUT_SELECT && photoCount) {
+        photoViewFill = !photoViewFill;  // whole photo <-> fill the screen
+        loadPhotoView(photoIndex);
+      } else if (ev == INPUT_RIGHT && photoCount) {
         toggleCurrentPhotoScreensaver();
       }
       render(false);
@@ -2249,14 +2257,8 @@ void drawCurrentScreen() {
         drawFooter("Left: back");
         break;
       }
-      drawList(photoCount, photoIndex, CONTENT_TOP, 26, 6, [](int i, int y, bool) {
-        ui.setCursor(TEXT_MARGIN_X, y + 8);
-        ui.print(photoNames[i]);
-        const char* tag = screensaverPhoto == photoNames[i] ? "screensaver" : (i == 0 ? "newest" : "");
-        ui.setCursor(ROW_X + ROW_W - 18 - strlen(tag) * 6, y + 8);
-        ui.print(tag);
-      });
-      drawFooter("Up/down: move   Press: view   Left: back", String(photoCount) + (photoCount == 1 ? " photo" : " photos"));
+      drawGalleryGrid();
+      drawFooter("Up/down: move   Press: view   Left: back", String(photoIndex + 1) + "/" + String(photoCount));
       break;
     }
 
@@ -2426,7 +2428,7 @@ void enterDeepSleep() {
   ui.setTextColor(GxEPD_BLACK);
   if (haveScreensaver && photoBWValid) {
     // E-paper keeps this image visible with zero display refresh power during sleep.
-    ui.drawBitmap(0, 0, photoBW, PHOTO_W, PHOTO_H, GxEPD_BLACK);
+    drawPhotoCentered();
   } else {
     ui.setTextSize(2);
     ui.setCursor(58, 104);
@@ -3282,7 +3284,9 @@ bool imageToEpaperBits(const uint8_t* px, int channels, int w, int h, uint8_t* o
     return false;
   }
 
-  // 1) Crop to the output aspect ratio, then average each output pixel's source box.
+  // 1) Crop to the output aspect ratio round the centre, then average each output pixel's
+  // source box. One scale factor (sx == sy) for both directions, so nothing is squashed;
+  // callers that want the whole image pass an output of the image's own aspect ratio.
   float cropW = w, cropH = h;
   if ((float)w / h > (float)outW / outH) cropW = h * (float)outW / outH;
   else cropH = w * (float)outH / outW;
@@ -3347,14 +3351,16 @@ bool imageToEpaperBits(const uint8_t* px, int channels, int w, int h, uint8_t* o
   }
   for (int i = 0; i < n; i++) lum[i] = constrain(lum[i] + (lum[i] - blur[i]) * 4 / 5, 0, 255);
 
-  // 5) Atkinson dither: 1/8 of the error to each of six neighbours.
-  memset(out, 0, (n + 7) / 8);
+  // 5) Atkinson dither: 1/8 of the error to each of six neighbours. Output rows start on
+  // a byte, (outW + 7) / 8 bytes each, as drawBitmap expects.
+  const int rowBytes = (outW + 7) / 8;
+  memset(out, 0, (size_t)rowBytes * outH);
   for (int y = 0; y < outH; y++) {
     for (int x = 0; x < outW; x++) {
       int i = y * outW + x;
       int v = lum[i];
       int q = v < 128 ? 0 : 255;
-      if (!q) out[i >> 3] |= 0x80 >> (i & 7);
+      if (!q) out[y * rowBytes + (x >> 3)] |= 0x80 >> (x & 7);
       int e = (v - q) / 8;
       if (!e) continue;
       if (x + 1 < outW) lum[i + 1] += e;
@@ -3372,31 +3378,223 @@ bool imageToEpaperBits(const uint8_t* px, int channels, int w, int h, uint8_t* o
   return true;
 }
 
-// Decodes a camera frame or a stored JPEG and converts it into photoBW.
-bool imageToPhotoBW(const uint8_t* data, size_t len, pixformat_t format, int w, int h) {
-  uint8_t* rgb = (uint8_t*)ps_malloc((size_t)w * h * 3);
-  if (!rgb) return false;
-  bool ok = fmt2rgb888(data, len, format, rgb) && imageToEpaperBits(rgb, 3, w, h, photoBW, PHOTO_W, PHOTO_H);
-  free(rgb);
-  photoBWValid = ok;
+// -----------------------------------------------------------------------------
+// PHOTO SIZES: ONE SCALE FACTOR FOR X AND Y, ALWAYS
+// -----------------------------------------------------------------------------
+// Every image is scaled by a single factor in both directions, then either cropped round
+// its centre to fill a box (cover) or shown whole inside it with white bars (contain).
+//   fill  416 x 240 cover   lock screen, viewer in fill mode
+//   fit   up to 416 x 240   viewer (whole photo, letterboxed), camera preview
+//   thumb 88 x 66 cover     gallery grid
+// Each is stored on the card as /ink/thumbs/<photo>.<kind>.bin: "INK3", width and height
+// (16-bit little-endian), then the 1-bit rows, (width + 7) / 8 bytes each, 1 = black.
+
+// Largest w x h with the image's aspect ratio that fits in boxW x boxH.
+void containSize(int w, int h, int boxW, int boxH, int& outW, int& outH) {
+  if ((int64_t)w * boxH >= (int64_t)h * boxW) {  // wider than the box: full width
+    outW = boxW;
+    outH = max(1, (int)lroundf((float)h * boxW / w));
+  } else {
+    outH = boxH;
+    outW = max(1, (int)lroundf((float)w * boxH / h));
+  }
+}
+
+// Width and height of a JPEG at full scale, from the decoder.
+bool jpegSize(const uint8_t* jpg, size_t len, int& w, int& h) {
+  esp_jpeg_image_cfg_t cfg = {};
+  cfg.indata = (uint8_t*)jpg;
+  cfg.indata_size = len;
+  cfg.out_format = JPEG_IMAGE_FORMAT_RGB565;
+  cfg.out_scale = JPEG_IMAGE_SCALE_0;
+  esp_jpeg_image_output_t info = {};
+  if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK || !info.width || !info.height) return false;
+  w = info.width;
+  h = info.height;
+  return true;
+}
+
+// EXIF orientation (1-8) from a JPEG's APP1 segment; 1 when there is none.
+int jpegExifOrientation(const uint8_t* jpg, size_t len) {
+  size_t i = 2;
+  while (i + 4 < len && jpg[i] == 0xFF) {
+    uint8_t marker = jpg[i + 1];
+    size_t segLen = (jpg[i + 2] << 8) | jpg[i + 3];
+    if (marker == 0xDA) break;  // image data starts: no EXIF before it
+    const uint8_t* p = jpg + i + 4;
+    if (marker == 0xE1 && segLen > 16 && i + 2 + segLen <= len && !memcmp(p, "Exif\0\0", 6)) {
+      const uint8_t* t = p + 6;
+      size_t tlen = segLen - 8;
+      bool le = t[0] == 'I';
+      auto u16 = [&](size_t o) -> uint32_t { return o + 2 <= tlen ? (le ? t[o] | (t[o + 1] << 8) : (t[o] << 8) | t[o + 1]) : 0; };
+      auto u32 = [&](size_t o) -> uint32_t { return o + 4 <= tlen ? (le ? u16(o) | (u16(o + 2) << 16) : (u16(o) << 16) | u16(o + 2)) : 0; };
+      uint32_t ifd = u32(4);
+      uint32_t entries = u16(ifd);
+      for (uint32_t e = 0; e < entries && e < 64; e++) {
+        size_t at = ifd + 2 + e * 12;
+        if (u16(at) == 0x0112) {
+          uint32_t v = u16(at + 8);
+          return v >= 1 && v <= 8 ? (int)v : 1;
+        }
+      }
+      return 1;
+    }
+    i += 2 + segLen;
+  }
+  return 1;
+}
+
+// Applies an EXIF orientation to a grey image, returning a new buffer (the old one is
+// freed). Orientations 5-8 swap width and height.
+uint8_t* orientGray(uint8_t* src, int& w, int& h, int orientation) {
+  if (orientation <= 1 || orientation > 8) return src;
+  bool swap = orientation >= 5;
+  int W = w, H = h, ow = swap ? H : W, oh = swap ? W : H;
+  uint8_t* out = (uint8_t*)ps_malloc((size_t)ow * oh);
+  if (!out) return src;
+  for (int y = 0; y < oh; y++) {
+    for (int x = 0; x < ow; x++) {
+      int sx, sy;
+      switch (orientation) {
+        case 2: sx = W - 1 - x; sy = y; break;
+        case 3: sx = W - 1 - x; sy = H - 1 - y; break;
+        case 4: sx = x; sy = H - 1 - y; break;
+        case 5: sx = y; sy = x; break;
+        case 6: sx = y; sy = H - 1 - x; break;
+        case 7: sx = W - 1 - y; sy = H - 1 - x; break;
+        default: sx = W - 1 - y; sy = x; break;  // 8
+      }
+      out[(size_t)y * ow + x] = src[(size_t)sy * W + sx];
+    }
+  }
+  free(src);
+  w = ow;
+  h = oh;
+  return out;
+}
+
+// Decodes any JPEG to grey, shrunk by the decoder (1/2, 1/4, 1/8) until its longer side is
+// at most maxSide, and turned upright by its EXIF orientation.
+uint8_t* decodePhotoGray(const uint8_t* jpg, size_t len, int maxSide, int& w, int& h) {
+  int fw, fh;
+  if (!jpegSize(jpg, len, fw, fh)) return nullptr;
+  int s = 0;
+  while (s < 3 && max(fw, fh) >> s > maxSide) s++;
+  uint8_t* gray = decodeJpegGray(jpg, len, (esp_jpeg_image_scale_t)s, w, h);
+  return gray ? orientGray(gray, w, h, jpegExifOrientation(jpg, len)) : nullptr;
+}
+
+enum PhotoKind { PHOTO_FILL, PHOTO_FIT, PHOTO_THUMB };
+static const char* const PHOTO_KIND_EXT[3] = {".fill.bin", ".fit.bin", ".thumb.bin"};
+static const int THUMB_W = 88, THUMB_H = 66;
+
+String photoStem(const String& name) {
+  int dot = name.lastIndexOf('.');
+  return dot >= 0 ? name.substring(0, dot) : name;
+}
+
+String photoKindPath(const String& name, PhotoKind kind) {
+  return String(DIR_THUMBS "/") + photoStem(name) + PHOTO_KIND_EXT[kind];
+}
+
+// Converts a grey image into one kind, into out (PHOTO_BW_BYTES), and reports its size.
+bool grayToKind(const uint8_t* gray, int w, int h, PhotoKind kind, uint8_t* out, int& ow, int& oh) {
+  if (kind == PHOTO_FILL) { ow = PHOTO_W; oh = PHOTO_H; }
+  else if (kind == PHOTO_THUMB) { ow = THUMB_W; oh = THUMB_H; }
+  else containSize(w, h, PHOTO_W, PHOTO_H, ow, oh);
+  return imageToEpaperBits(gray, 1, w, h, out, ow, oh);
+}
+
+bool savePhotoKind(const String& name, PhotoKind kind, const uint8_t* bits, int w, int h) {
+  File f = storageFS->open(photoKindPath(name, kind), FILE_WRITE);
+  if (!f) return false;
+  uint8_t hdr[8] = {'I', 'N', 'K', '3', (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)h, (uint8_t)(h >> 8)};
+  size_t bytes = (size_t)(w + 7) / 8 * h;
+  bool ok = f.write(hdr, 8) == 8 && f.write(bits, bytes) == bytes;
+  f.close();
   return ok;
 }
 
-bool frameToBW(camera_fb_t* fb) {
-  if (!fb || !fb->buf || fb->width == 0 || fb->height == 0) return false;
-  return imageToPhotoBW(fb->buf, fb->len, fb->format, fb->width, fb->height);
+bool loadPhotoKind(const String& name, PhotoKind kind, uint8_t* bits, size_t cap, int& w, int& h) {
+  File f = storageFS->open(photoKindPath(name, kind), FILE_READ);
+  if (!f) return false;
+  uint8_t hdr[8];
+  bool ok = f.read(hdr, 8) == 8 && !memcmp(hdr, "INK3", 4);
+  if (ok) {
+    w = hdr[4] | (hdr[5] << 8);
+    h = hdr[6] | (hdr[7] << 8);
+    size_t bytes = (size_t)(w + 7) / 8 * h;
+    ok = w > 0 && h > 0 && bytes <= cap && f.size() == 8 + bytes && f.read(bits, bytes) == bytes;
+  }
+  f.close();
+  return ok;
 }
 
+// Builds and saves all three kinds of a photo from its grey image.
+bool savePhotoKinds(const String& name, const uint8_t* gray, int w, int h) {
+  uint8_t* bits = (uint8_t*)ps_malloc(PHOTO_BW_BYTES);
+  if (!bits) return false;
+  bool ok = true;
+  for (int k = PHOTO_FILL; k <= PHOTO_THUMB; k++) {
+    int ow, oh;
+    ok = ok && grayToKind(gray, w, h, (PhotoKind)k, bits, ow, oh) && savePhotoKind(name, (PhotoKind)k, bits, ow, oh);
+  }
+  free(bits);
+  // v0.6/v0.7-beta single-size files are replaced by the three kinds.
+  storageFS->remove(String(DIR_THUMBS "/") + photoStem(name) + ".bin");
+  return ok;
+}
+
+// Rebuilds a photo's three kinds from its JPEG (any size or orientation).
+bool rebuildPhotoKinds(const String& name) {
+  File f = storageFS->open(String(DIR_PHOTOS "/") + name, FILE_READ);
+  if (!f) return false;
+  size_t len = f.size();
+  uint8_t* jpg = (uint8_t*)ps_malloc(len);
+  bool ok = jpg && f.read(jpg, len) == len;
+  f.close();
+  int w = 0, h = 0;
+  uint8_t* gray = ok ? decodePhotoGray(jpg, len, 1600, w, h) : nullptr;
+  free(jpg);
+  ok = gray && savePhotoKinds(name, gray, w, h);
+  free(gray);
+  return ok;
+}
+
+// Loads one kind into dst, rebuilding the photo's files from the JPEG when needed.
+bool loadPhotoImage(const String& name, PhotoKind kind, uint8_t* dst, size_t cap, int& w, int& h) {
+  if (loadPhotoKind(name, kind, dst, cap, w, h)) return true;
+  return rebuildPhotoKinds(name) && loadPhotoKind(name, kind, dst, cap, w, h);
+}
+
+// The viewer's current photo: whole (fit) or filling the screen (fill).
+bool loadPhotoView(int index) {
+  if (index < 0 || index >= photoCount) return false;
+  photoBWValid = loadPhotoImage(photoNames[index], photoViewFill ? PHOTO_FILL : PHOTO_FIT, photoBW, sizeof(photoBW), photoBWW, photoBWH);
+  return photoBWValid;
+}
+
+// Camera frame -> grey (full frame, no crop) for the preview and for saving.
+uint8_t* frameToGray(camera_fb_t* fb, int& w, int& h) {
+  if (!fb || !fb->buf || !fb->len) return nullptr;
+  return decodeJpegGray(fb->buf, fb->len, JPEG_IMAGE_SCALE_0, w, h);
+}
+
+// Live preview: the whole sensor frame, letterboxed exactly as the saved photo's fit view.
 bool capturePreviewFrame() {
   if (!initCamera()) return false;
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return false;
-  bool ok = frameToBW(fb);
+  int w, h;
+  uint8_t* gray = frameToGray(fb, w, h);
   esp_camera_fb_return(fb);
+  bool ok = gray && grayToKind(gray, w, h, PHOTO_FIT, photoBW, photoBWW, photoBWH);
+  free(gray);
+  photoBWValid = ok;
   return ok;
 }
 
-// A black label box with white text, laid over a full-screen photo.
+// A black label box with white text, laid over a photo.
 void drawPhotoTag(int x, int y, const String& text) {
   int w = text.length() * 6 + 12;
   ui.fillRoundRect(x, y, w, 17, 4, GxEPD_BLACK);
@@ -3407,20 +3605,26 @@ void drawPhotoTag(int x, int y, const String& text) {
   ui.setTextColor(GxEPD_BLACK);
 }
 
-// Photos use the whole panel; the name, position and controls sit in small tags.
+// photoBW centred on a white screen (bars show wherever the photo is narrower or shorter).
+void drawPhotoCentered() {
+  ui.drawBitmap((UI_W - photoBWW) / 2, (UI_H - photoBWH) / 2, photoBW, photoBWW, photoBWH, GxEPD_BLACK);
+}
+
+// Camera preview and viewer: the photo, with its name, position and controls in tags.
 void drawPhotoScreen() {
   bool camera = currentScreen == SCREEN_CAMERA;
-  if (photoBWValid) ui.drawBitmap(0, 0, photoBW, PHOTO_W, PHOTO_H, GxEPD_BLACK);
+  if (photoBWValid) drawPhotoCentered();
   else drawEmptyState("No image available", camera ? "The camera did not return a frame." : "This photo could not be read.");
   if (camera) {
     drawPhotoTag(4, 4, photoMessage.length() ? "CAMERA  " + photoMessage : String("CAMERA"));
     drawPhotoTag(4, UI_H - 21, "Press: photo   Down: gallery   Left: back");
   } else {
-    bool isSS = photoCount && photoIndex < photoCount && screensaverPhoto == photoNames[photoIndex];
+    bool isLock = photoCount && photoIndex < photoCount && screensaverPhoto == photoNames[photoIndex];
     String name = photoCount && photoIndex < photoCount ? photoNames[photoIndex] : String("PHOTO");
-    drawPhotoTag(4, 4, name + "  " + String(photoIndex + 1) + "/" + String(photoCount) + (isSS ? "  SCREEN SAVER" : ""));
-    drawPhotoTag(4, UI_H - 21, isSS ? "Press: remove screen saver   Up/down: photo   Left: back"
-                                    : "Press: set screen saver   Up/down: photo   Left: back");
+    drawPhotoTag(4, 4, name + "  " + String(photoIndex + 1) + "/" + String(photoCount) + (photoViewFill ? "  FILL" : "  WHOLE") +
+                           (isLock ? "  LOCK SCREEN" : ""));
+    drawPhotoTag(4, UI_H - 21, String("Press: ") + (photoViewFill ? "whole" : "fill") + "  Up/down: photo  Right: " +
+                                   (isLock ? "unset" : "set") + " lock screen  Left: back");
   }
 }
 
@@ -3431,21 +3635,6 @@ void renderCameraPreview() {
   if (!capturePreviewFrame()) photoBWValid = false;
   lastCameraPreviewAt = millis();
   render(false);
-}
-
-String photoStem(const String& name) {
-  int dot = name.lastIndexOf('.');
-  return dot >= 0 ? name.substring(0, dot) : name;
-}
-
-// The e-paper version of each photo: "INK2" then the 416x240 1-bit image. Files without the
-// header (v0.6's 400x168 thumbnails) are rebuilt from the JPEG the first time they are viewed.
-bool savePhotoBW(const String& name) {
-  File f = storageFS->open(String(DIR_THUMBS "/") + photoStem(name) + ".bin", FILE_WRITE);
-  if (!f) return false;
-  bool ok = f.write((const uint8_t*)PHOTO_BW_MAGIC, 4) == 4 && f.write(photoBW, PHOTO_BW_BYTES) == PHOTO_BW_BYTES;
-  f.close();
-  return ok;
 }
 
 bool capturePhoto() {
@@ -3466,7 +3655,7 @@ bool capturePhoto() {
 
   bool saved = false;
   // Keep a margin so a full fallback flash never blocks saving the Today list or settings.
-  bool outOfSpace = storageFreeBytes() <= fb->len + PHOTO_BW_BYTES + 65536;
+  bool outOfSpace = storageFreeBytes() <= fb->len + 3 * PHOTO_BW_BYTES + 65536;
   if (!outOfSpace) {
     File out = storageFS->open(photoPath, FILE_WRITE);
     if (out) {
@@ -3478,9 +3667,12 @@ bool capturePhoto() {
   storageFault = !saved;
   photoMessage = saved ? "Saved " + String(filename) : (outOfSpace ? "Not saved: storage full" : "Not saved: write failed");
 
-  bool bwOK = frameToBW(fb);
+  int w, h;
+  uint8_t* gray = frameToGray(fb, w, h);
   esp_camera_fb_return(fb);
-  if (saved && bwOK) savePhotoBW(filename);
+  if (gray && saved) savePhotoKinds(filename, gray, w, h);
+  if (gray) grayToKind(gray, w, h, PHOTO_FIT, photoBW, photoBWW, photoBWH);  // preview shows what was saved
+  free(gray);
 
   if (saved) {
     scanPhotos();
@@ -3491,48 +3683,45 @@ bool capturePhoto() {
   return saved;
 }
 
-// Rebuilds a photo's e-paper version from its JPEG.
-bool rebuildPhotoBW(const String& name) {
-  File f = storageFS->open(String(DIR_PHOTOS "/") + name, FILE_READ);
-  if (!f) return false;
-  size_t len = f.size();
-  uint8_t* jpg = (uint8_t*)ps_malloc(len);
-  bool ok = jpg && f.read(jpg, len) == len;
-  f.close();
-  int w = 0, h = 0;
-  ok = ok && jpegSize(jpg, len, w, h) && imageToPhotoBW(jpg, len, PIXFORMAT_JPEG, w, h);
-  free(jpg);
-  if (ok) savePhotoBW(name);
-  return ok;
-}
+// Gallery grid: 4 x 2 thumbnails per page, cached in RAM for the page on screen.
+static const int GALLERY_COLS = 4, GALLERY_ROWS = 2, GALLERY_PAGE = GALLERY_COLS * GALLERY_ROWS;
+static const int THUMB_BYTES = (THUMB_W + 7) / 8 * THUMB_H;
+uint8_t thumbCache[GALLERY_PAGE][THUMB_BYTES];
+int thumbCacheFor[GALLERY_PAGE] = {-1, -1, -1, -1, -1, -1, -1, -1};
+String thumbCacheName[GALLERY_PAGE];
+bool thumbCacheOk[GALLERY_PAGE];
 
-bool loadPhotoThumbnail(int index) {
-  if (index < 0 || index >= photoCount) return false;
-  File f = storageFS->open(String(DIR_THUMBS "/") + photoStem(photoNames[index]) + ".bin", FILE_READ);
-  char magic[4] = {0};
-  bool ok = f && f.size() == 4 + PHOTO_BW_BYTES && f.read((uint8_t*)magic, 4) == 4 &&
-            memcmp(magic, PHOTO_BW_MAGIC, 4) == 0 && f.read(photoBW, PHOTO_BW_BYTES) == PHOTO_BW_BYTES;
-  if (f) f.close();
-  if (!ok) ok = rebuildPhotoBW(photoNames[index]);
-  photoBWValid = ok;
-  return ok;
-}
-
-// Width and height from a JPEG's start-of-frame marker.
-bool jpegSize(const uint8_t* jpg, size_t len, int& w, int& h) {
-  size_t i = 2;
-  while (i + 9 < len) {
-    if (jpg[i] != 0xFF) return false;
-    uint8_t marker = jpg[i + 1];
-    size_t segLen = (jpg[i + 2] << 8) | jpg[i + 3];
-    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
-      h = (jpg[i + 5] << 8) | jpg[i + 6];
-      w = (jpg[i + 7] << 8) | jpg[i + 8];
-      return w > 0 && h > 0;
+void drawGalleryGrid() {
+  int page = photoIndex / GALLERY_PAGE;
+  const int gapX = (ROW_W - GALLERY_COLS * THUMB_W) / (GALLERY_COLS - 1);
+  for (int slot = 0; slot < GALLERY_PAGE; slot++) {
+    int i = page * GALLERY_PAGE + slot;
+    if (i >= photoCount) break;
+    if (thumbCacheFor[slot] != i || thumbCacheName[slot] != photoNames[i]) {
+      int w, h;
+      thumbCacheOk[slot] = loadPhotoImage(photoNames[i], PHOTO_THUMB, thumbCache[slot], THUMB_BYTES, w, h) && w == THUMB_W && h == THUMB_H;
+      thumbCacheFor[slot] = i;
+      thumbCacheName[slot] = photoNames[i];
     }
-    i += 2 + segLen;
+    int x = ROW_X + (slot % GALLERY_COLS) * (THUMB_W + gapX);
+    int y = CONTENT_TOP + 4 + (slot / GALLERY_COLS) * (THUMB_H + 16);
+    if (thumbCacheOk[slot]) ui.drawBitmap(x, y, thumbCache[slot], THUMB_W, THUMB_H, GxEPD_BLACK);
+    else {
+      ui.drawRect(x, y, THUMB_W, THUMB_H, GxEPD_BLACK);
+      ui.setCursor(x + 26, y + 29);
+      ui.print("? ?");
+    }
+    bool sel = i == photoIndex;
+    if (sel) for (int t = 1; t <= 3; t++) ui.drawRect(x - t, y - t, THUMB_W + 2 * t, THUMB_H + 2 * t, GxEPD_BLACK);
+    String label = photoStem(photoNames[i]);
+    if (screensaverPhoto == photoNames[i]) label = "LOCK " + label.substring(max(0, (int)label.length() - 5));
+    label = fitText(label, THUMB_W / 6);
+    if (sel) ui.fillRect(x - 3, y + THUMB_H + 3, THUMB_W + 6, 11, GxEPD_BLACK);
+    ui.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+    ui.setCursor(x + (THUMB_W - (int)label.length() * 6) / 2, y + THUMB_H + 5);
+    ui.print(label);
+    ui.setTextColor(GxEPD_BLACK);
   }
-  return false;
 }
 
 void toggleCurrentPhotoScreensaver() {
@@ -3542,11 +3731,15 @@ void toggleCurrentPhotoScreensaver() {
   saveSettings();
 }
 
+// Lock screen: the chosen photo filling the screen (cover).
 bool loadScreensaverThumbnail() {
   if (!screensaverPhoto.length()) return false;
   scanPhotos();
   for (int i = 0; i < photoCount; i++) {
-    if (photoNames[i] == screensaverPhoto) return loadPhotoThumbnail(i);
+    if (photoNames[i] == screensaverPhoto) {
+      photoBWValid = loadPhotoImage(photoNames[i], PHOTO_FILL, photoBW, sizeof(photoBW), photoBWW, photoBWH);
+      return photoBWValid;
+    }
   }
   screensaverPhoto = "";
   saveSettings();

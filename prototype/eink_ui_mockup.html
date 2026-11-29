@@ -96,7 +96,7 @@ const state={screen:'home',sel:0,battery:82,phone:false,sd:true,migrated:0,
  cat:'push',editing:false,exerciseSel:0,routineEditSel:0,
  routines:{push:['Bench Press','Incline DB Bench','DB Shoulder Press','Pec Deck','Tricep Pushdown'],back:['Wide Grip Pull Up','Cable Row','Lat Pulldown','Face Pull','Bicep Curl'],legs:['Squat','Split Squat','Leg Extension','Hamstring Curl']},
  activeRoutine:[],routinePos:-1,active:null,sets:3,reps:8,weight:0,finalReps:8,finalWeight:0,logField:0,history:[],workoutStart:null,workoutDurationMs:0,timerBucket:0,
- photos:[{name:'IMG_00003.jpg',kind:'alt'},{name:'IMG_00002.jpg',kind:''},{name:'IMG_00001.jpg',kind:'alt'}],photoIndex:0,photoMessage:'',screensaver:'IMG_00002.jpg',
+ photos:[{name:'IMG_00004.jpg',kind:'alt',ar:3/4},{name:'IMG_00003.jpg',kind:'alt',ar:4/3},{name:'IMG_00002.jpg',kind:'',ar:16/9},{name:'IMG_00001.jpg',kind:'alt',ar:4/3}],photoFill:false,photoIndex:0,photoMessage:'',screensaver:'IMG_00002.jpg',
  sleeping:false,bookIndex:0,page:0,readerNote:'',bookmarkSel:0,bibleBook:42,bibleChapter:3,bibleVerse:16,lookupField:0,lookupMessage:'',syncReturn:'home',settingsSel:0,
  timer:null,timerSel:0,setField:0,setMin:15,setSec:0,
  scanPages:0,scanMessage:'',scanSize:'A4',toolSel:0,
@@ -182,11 +182,12 @@ function draw(){
  case 'history':{header('WORKOUT HISTORY',true);if(!s.history.length){empty('No workouts logged yet.','Logged exercises show here, newest first.');footer('Left: back');break}
   list(s.history.length,s.sel,CONTENT_TOP,32,5,(i,y,sel)=>{let h=s.history[i];text(TX,y+6,h.name,1,sel);text(250,y+6,`${h.sets}x${h.reps} @ ${weight(h.name,h.weight)}`,1,sel);if(h.finalReps)text(250,y+17,`last ${h.finalReps} @ ${weight(h.name,h.finalWeight)}`,1,sel)});footer('Press: repeat exercise   Left: back');break}
  case 'photoHub':header('PHOTOS');wheel('CAMERA','GALLERY','PHONE SYNC','EXIT','PHOTO');footer('Push a direction to select');break;
- case 'camera':rect(0,0,W,H,'photo');tag(4,4,s.photoMessage?'CAMERA  '+s.photoMessage:'CAMERA');tag(4,H-21,'Press: photo   Down: gallery   Left: back');break;
+ case 'camera':rect(48,0,320,240,'photo');tag(4,4,s.photoMessage?'CAMERA  '+s.photoMessage:'CAMERA');tag(4,H-21,'Press: photo   Down: gallery   Left: back');break;
  case 'gallery':{header('PHOTO GALLERY');if(!s.photos.length){empty('No photos yet.','Open Camera and press the joystick to take one.',true);footer('Left: back');break}
-  list(s.photos.length,s.photoIndex,CONTENT_TOP,26,6,(i,y,sel)=>{let p=s.photos[i];text(TX,y+8,p.name,1,sel);let tag=s.screensaver===p.name?'screensaver':i===0?'newest':'';text(ROW_X+ROW_W-18-tag.length*6,y+8,tag,1,sel)});
-  footer('Up/down: move   Press: view   Left: back',`${s.photos.length} ${s.photos.length===1?'photo':'photos'}`);break}
- case 'photoView':{let p=s.photos[s.photoIndex],ss=s.screensaver===p.name;rect(0,0,W,H,'photo '+p.kind);tag(4,4,`${p.name}  ${s.photoIndex+1}/${s.photos.length}${ss?'  SCREEN SAVER':''}`);tag(4,H-21,`${ss?'Press: remove screen saver':'Press: set screen saver'}   Up/down: photo   Left: back`);break}
+  // 4 x 2 grid of 88 x 66 thumbnails, each centre-cropped (cover) to the box
+  let page=Math.floor(s.photoIndex/8);for(let k=0;k<8;k++){let i=page*8+k;if(i>=s.photos.length)break;let p=s.photos[i],x=ROW_X+(k%4)*104,y=CONTENT_TOP+4+Math.floor(k/4)*82,sel=i===s.photoIndex;rect(x,y,88,66,'photo '+p.kind);if(sel){out+=`<div style="left:${x-3}px;top:${y-3}px;width:94px;height:72px;border:3px solid var(--ink)"></div>`;rect(x-3,y+69,94,11,'hl')}let l=(s.screensaver===p.name?'LOCK ':'')+p.name.replace('.jpg','');l=fit(l,14);text(x+(88-l.length*6)/2,y+71,l,1,sel)}
+  footer('Up/down: move   Press: view   Left: back',`${s.photoIndex+1}/${s.photos.length}`);break}
+ case 'photoView':{let p=s.photos[s.photoIndex],ss=s.screensaver===p.name;let w=W,h=H;if(!s.photoFill){if(p.ar>=W/H)h=Math.round(W/p.ar);else w=Math.round(H*p.ar)}rect((W-w)/2,(H-h)/2,w,h,'photo '+p.kind);tag(4,4,`${p.name}  ${s.photoIndex+1}/${s.photos.length}  ${s.photoFill?'FILL':'WHOLE'}${ss?'  LOCK SCREEN':''}`);tag(4,H-21,`Press: ${s.photoFill?'whole':'fill'}  Up/down: photo  Right: ${ss?'unset':'set'} lock screen  Left: back`);break}
  case 'notifications':{header('NOTIFICATIONS');if(!s.notifications.length){empty('Nothing new.','Use Sync to send a note from your phone.');footer('Left: back');break}
   list(s.notifications.length,s.sel,CONTENT_TOP,26,5,(i,y,sel)=>text(TX,y+8,fit(s.notifications[i],63),1,sel));listButton('CLEAR NOTIFICATIONS',s.sel===s.notifications.length);footer('Up/down: move   Press: clear   Left: back');break}
  case 'sync':header('SYNC');text(TX,60,'Connect your phone to:');text(TX,76,'INK-A3F219',2);text(TX,102,'Password: inkdevice');text(TX,120,'Then open: http://192.168.4.1');text(TX,146,'Today list, notes, books, photos and the date.');text(TX,164,s.sd?'Files go to /ink on the microSD card.':'No SD card: files go to internal flash.');footer('Press or Left: exit Sync');break;
@@ -265,8 +266,8 @@ function move(d){const s=state;if(s.sleeping)return;s.migrated=0;
  case 'history':{let n=s.history.length;if(d==='left')s.screen='workoutHub';else if(n&&d==='up')s.sel=wrapIdx(s.sel-1,n);else if(n&&d==='down')s.sel=wrapIdx(s.sel+1,n);break}
  case 'photoHub':if(d==='up'){s.photoMessage='';s.screen='camera'}else if(d==='right'){s.photoIndex=0;s.screen='gallery'}else if(d==='down')openSync('photoHub');else if(d==='left')goHome('Photos');break;
  case 'camera':if(d==='left')s.screen='photoHub';else if(d==='down'||d==='right'){s.photoIndex=0;s.screen='gallery'}break;
- case 'gallery':{let n=s.photos.length;if(d==='left')s.screen='photoHub';else if(n&&d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else if(n&&d==='down')s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
- case 'photoView':{let n=s.photos.length;if(d==='left')s.screen='gallery';else if(d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
+ case 'gallery':{let n=s.photos.length;if(d==='left')s.screen='photoHub';else if(n&&d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else if(n&&(d==='down'||d==='right'))s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
+ case 'photoView':{let n=s.photos.length;if(d==='left')s.screen='gallery';else if(d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else if(d==='down')s.photoIndex=wrapIdx(s.photoIndex+1,n);else if(d==='right'){let nm=s.photos[s.photoIndex].name;s.screensaver=s.screensaver===nm?'':nm}break}
  case 'notifications':{let n=s.notifications.length+1;if(d==='left')goHome('Notifications');else if(n>1&&d==='up')s.sel=wrapIdx(s.sel-1,n);else if(n>1&&d==='down')s.sel=wrapIdx(s.sel+1,n);break}
  case 'sync':if(d==='left')closeSync();break;
  case 'settings':if(d==='left')goHome('Settings');else if(d==='up')s.settingsSel=wrapIdx(s.settingsSel-1,4);else if(d==='down')s.settingsSel=wrapIdx(s.settingsSel+1,4);break;
@@ -295,9 +296,9 @@ function press(){const s=state;if(s.sleeping){wakeDevice();return}s.migrated=0;
  case 'workoutComplete':s.screen='workoutHub';break;
  case 'log':if(s.logField<5)s.logField++;else saveLog();break;
  case 'history':if(s.history.length)beginExercise(findEx(s.history[s.sel].name));break;
- case 'camera':{let n=Math.max(0,...s.photos.map(p=>+(p.name.match(/\d+/)||[0])[0]))+1,name=`IMG_${String(n).padStart(5,'0')}.jpg`;if(!s.sd&&s.photos.length>=6){s.photoMessage='Not saved: storage full';break}s.photos.unshift({name,kind:n%2?'alt':''});s.photoIndex=0;s.photoMessage='Saved '+name;break}
- case 'gallery':if(s.photos.length)s.screen='photoView';break;
- case 'photoView':{let n=s.photos[s.photoIndex].name;s.screensaver=s.screensaver===n?'':n;break}
+ case 'camera':{let n=Math.max(0,...s.photos.map(p=>+(p.name.match(/\d+/)||[0])[0]))+1,name=`IMG_${String(n).padStart(5,'0')}.jpg`;if(!s.sd&&s.photos.length>=6){s.photoMessage='Not saved: storage full';break}s.photos.unshift({name,kind:n%2?'alt':'',ar:4/3});s.photoIndex=0;s.photoMessage='Saved '+name;break}
+ case 'gallery':if(s.photos.length){s.photoFill=false;s.screen='photoView'}break;
+ case 'photoView':s.photoFill=!s.photoFill;break;
  case 'notifications':if(s.sel===s.notifications.length&&s.notifications.length){s.notifications=[];s.sel=0}break;
  case 'sync':closeSync();break;
  case 'settings':if(s.settingsSel===0){sleepDevice();return}if(s.settingsSel===3)s.screen='about';break;

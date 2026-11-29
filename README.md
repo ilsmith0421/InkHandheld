@@ -188,15 +188,29 @@ The Photos wheel uses Up for Camera, Right for Gallery, Down for Phone Sync, and
 
 The camera preview targets roughly one e paper update per second. Capturing a photo stores the original full color JPEG and a black and white e paper version of it.
 
-Color JPEGs are stored in `/ink/photos`. The e paper versions are stored in `/ink/thumbs` as full-screen 416 x 240 one-bit images (a 4-byte `INK2` header, then the bits). Photos taken with v0.6 (400 x 168, no header) are rebuilt from their JPEG the first time they are viewed.
+Color JPEGs are stored in `/ink/photos`. You can also copy your own JPEGs there from a computer: any size, landscape or portrait. Large photos are shrunk by the JPEG decoder (1/2, 1/4 or 1/8) to at most 1600 pixels on the long side, and the EXIF orientation tag is applied, so phone photos taken sideways show upright.
 
-The camera preview, the photo viewer and the lock screen all use the whole panel. The photo's name, its position and the controls sit in small black tags in the corners.
+**Aspect ratio**: every image is scaled by one factor in both directions, so circles stay round and nothing is squashed. Each photo has three black and white versions in `/ink/thumbs` (made when it is taken, or the first time it is shown):
+
+| Version | Size | Used for |
+|---|---|---|
+| `<name>.fit.bin` | the whole photo inside 416 x 240 (a 4:3 photo is 320 x 240, a portrait 3:4 photo 180 x 240) | Photo viewer (default), with white bars beside or above it |
+| `<name>.fill.bin` | 416 x 240, centre-cropped | Photo viewer in fill mode, lock screen |
+| `<name>.thumb.bin` | 88 x 66, centre-cropped | Gallery grid |
+
+Each file is `INK3`, the width and height (16-bit little-endian), then one-bit rows of `(width + 7) / 8` bytes. Older single-size files are replaced automatically.
+
+**Camera**: the sensor's 4:3 frame is shown whole (320 x 240 with white bars), so the preview shows exactly what is saved. The camera sits rotated in the enclosure and the sensor's mirror and flip are set, so frames arrive upright.
+
+**Gallery**: a grid of thumbnails, eight per page; Up / Down move, Press opens the photo, Left goes back.
+
+**Viewer**: shows the whole photo. Press switches between whole and fill (full screen, cropped round the centre); Up / Down change photo; Right sets or clears the photo as the lock screen; Left goes back. The name, position, mode and controls sit in small black tags.
 
 ### Photo conversion for e paper
 
 Camera JPEGs look flat and grey when simply thresholded, so every photo goes through:
 
-1. crop to the screen's shape and area-average down to 416 x 240 (no stretching),
+1. scale by one factor in both directions (area averaging) to the version's size, cropping round the centre only for fill and thumbnail versions,
 2. auto levels: the darkest and brightest 0.5% are clipped and the rest stretched to full black and white (the gain is capped so a blank wall does not become noise),
 3. a gentle S-curve for contrast,
 4. an unsharp mask (3 x 3) so edges and text stay crisp after dithering,
@@ -204,7 +218,7 @@ Camera JPEGs look flat and grey when simply thresholded, so every photo goes thr
 
 ### Lock screen photo
 
-Open a photo in Gallery and press the joystick to set it as the lock screen (press again to remove it). When deep sleep begins the photo is drawn full screen before the display powers down, and e paper keeps showing it while sleeping.
+Open a photo and push Right to set it as the lock screen (Right again removes it). When deep sleep begins the photo is drawn filling the screen (centre-cropped) before the display powers down, and e paper keeps showing it while sleeping.
 
 The original JPEG remains full color for phone offload.
 
@@ -265,7 +279,7 @@ The microSD card in the Sense expansion board is the handheld's storage. Everyth
 | `/ink/books/` | Books, plain `.txt` files (Bible text too); copy books here from a computer |
 | `/ink/bookmarks/` | Bookmark offsets per book, named by a hash of the book's file name |
 | `/ink/photos/` | Full color JPEG originals, `IMG_00001.jpg` and up |
-| `/ink/thumbs/` | Black and white e-paper versions of the photos (`.bin`, 400 x 168, 1 bit) |
+| `/ink/thumbs/` | Black and white e-paper versions of each photo: `.fit.bin`, `.fill.bin`, `.thumb.bin` (see Photos) |
 | `/ink/workout/routine.csv` | Exercise values, routine order and final set values |
 | `/ink/workout/history.csv` | Recent workout history |
 | `/ink/scans/` | Document scans: `scan-YYYYMMDD-HHMM.pdf` and a `.bmp` per page |
