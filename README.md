@@ -164,15 +164,25 @@ The notification screen is navigable with Up and Down. A **CLEAR NOTIFICATIONS**
 
 The Photos wheel uses Up for Camera, Right for Gallery, Down for Phone Sync, and Left for Exit. There is no video mode.
 
-The camera preview targets roughly one e paper update per second. Capturing a photo stores the original full color JPEG and a separate black and white e paper thumbnail.
+The camera preview targets roughly one e paper update per second. Capturing a photo stores the original full color JPEG and a black and white e paper version of it.
 
-Color JPEGs are stored in `/ink/photos`. E paper thumbnails are stored in `/ink/thumbs`.
+Color JPEGs are stored in `/ink/photos`. The e paper versions are stored in `/ink/thumbs` as full-screen 416 x 240 one-bit images (a 4-byte `INK2` header, then the bits). Photos taken with v0.6 (400 x 168, no header) are rebuilt from their JPEG the first time they are viewed.
 
-The thumbnail size is 400 x 168 so it fits cleanly inside the 416 x 240 layout with the status and control areas.
+The camera preview, the photo viewer and the lock screen all use the whole panel. The photo's name, its position and the controls sit in small black tags in the corners.
 
-### Gallery screen saver
+### Photo conversion for e paper
 
-Open a photo in Gallery and press the joystick to toggle it as the sleep screen saver. When deep sleep begins, the selected monochrome thumbnail is drawn before the display controller powers down. E paper retains that image while sleeping.
+Camera JPEGs look flat and grey when simply thresholded, so every photo goes through:
+
+1. crop to the screen's shape and area-average down to 416 x 240 (no stretching),
+2. auto levels: the darkest and brightest 0.5% are clipped and the rest stretched to full black and white (the gain is capped so a blank wall does not become noise),
+3. a gentle S-curve for contrast,
+4. an unsharp mask (3 x 3) so edges and text stay crisp after dithering,
+5. Atkinson dithering, which keeps highlights and shadows clean and reads punchier on e paper than ordered (Bayer) or Floyd-Steinberg dithering.
+
+### Lock screen photo
+
+Open a photo in Gallery and press the joystick to set it as the lock screen (press again to remove it). When deep sleep begins the photo is drawn full screen before the display powers down, and e paper keeps showing it while sleeping.
 
 The original JPEG remains full color for phone offload.
 

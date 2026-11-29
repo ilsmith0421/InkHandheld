@@ -275,9 +275,12 @@ int photoIndex = 0;
 bool cameraInitialized = false;
 unsigned long lastCameraPreviewAt = 0;
 const unsigned long CAMERA_PREVIEW_INTERVAL_MS = 1000;
-static const int PHOTO_BW_W = 400;
-static const int PHOTO_BW_H = 168;
-static const int PHOTO_BW_BYTES = (PHOTO_BW_W * PHOTO_BW_H + 7) / 8;
+// Every photo has a full-screen e-paper version (/ink/thumbs/<name>.bin), used by the viewer,
+// the camera preview and the lock screen.
+static const int PHOTO_W = 416;
+static const int PHOTO_H = 240;
+static const int PHOTO_BW_BYTES = (PHOTO_W * PHOTO_H + 7) / 8;
+#define PHOTO_BW_MAGIC "INK2"
 uint8_t photoBW[PHOTO_BW_BYTES];
 bool photoBWValid = false;
 String photoMessage;              // camera footer: last save result
@@ -438,7 +441,8 @@ bool capturePhoto();
 bool capturePreviewFrame();
 void renderCameraPreview();
 bool loadPhotoThumbnail(int index);
-void drawPhotoBitmap(const char* title);
+void drawPhotoScreen();
+bool jpegSize(const uint8_t* jpg, size_t len, int& w, int& h);
 void openBook(int index);
 void loadReaderPage(uint32_t offset, bool recordPrevious);
 void loadReaderBookmarks();
@@ -1082,7 +1086,8 @@ void handleInput(InputEvent ev) {
       } else if (ev == INPUT_DOWN && photoCount) {
         photoIndex = (photoIndex + 1) % photoCount;
       } else if (ev == INPUT_SELECT && photoCount) {
-        if (loadPhotoThumbnail(photoIndex)) currentScreen = SCREEN_PHOTO_VIEW;
+        loadPhotoThumbnail(photoIndex);  // shows "could not be read" if it fails
+        currentScreen = SCREEN_PHOTO_VIEW;
       }
       render(false);
       break;
@@ -1990,7 +1995,7 @@ void drawCurrentScreen() {
     }
 
     case SCREEN_CAMERA:
-      drawPhotoBitmap("CAMERA");
+      drawPhotoScreen();
       break;
 
     case SCREEN_GALLERY: {
@@ -2012,8 +2017,7 @@ void drawCurrentScreen() {
     }
 
     case SCREEN_PHOTO_VIEW: {
-      const char* title = (photoCount && photoIndex < photoCount) ? photoNames[photoIndex].c_str() : "PHOTO";
-      drawPhotoBitmap(title);
+      drawPhotoScreen();
       break;
     }
 
@@ -2135,7 +2139,7 @@ void enterDeepSleep() {
   ui.setTextColor(GxEPD_BLACK);
   if (haveScreensaver && photoBWValid) {
     // E-paper keeps this image visible with zero display refresh power during sleep.
-    ui.drawBitmap(ROW_X, (UI_H - PHOTO_BW_H) / 2, photoBW, PHOTO_BW_W, PHOTO_BW_H, GxEPD_BLACK);
+    ui.drawBitmap(0, 0, photoBW, PHOTO_W, PHOTO_H, GxEPD_BLACK);
   } else {
     ui.setTextSize(2);
     ui.setCursor(58, 104);
@@ -2960,47 +2964,126 @@ void stopCamera() {
   lastCameraPreviewAt = 0;
 }
 
-bool frameToBW(camera_fb_t* fb) {
-  if (!fb || !fb->buf || fb->width == 0 || fb->height == 0) return false;
-  size_t rgbBytes = fb->width * fb->height * 3;
-  uint8_t* rgb = (uint8_t*)ps_malloc(rgbBytes);
-  if (!rgb) rgb = (uint8_t*)malloc(rgbBytes);
-  if (!rgb) return false;
-
-  bool ok = fmt2rgb888(fb->buf, fb->len, fb->format, rgb);
-  if (!ok) {
-    free(rgb);
+// Converts an RGB888 image into a 1-bit e-paper image (bit set = black) of outW x outH,
+// cropped to fill. Camera JPEGs come out flat and grey on e-paper, so the image is
+// 1) area-averaged down to luminance, 2) auto-levelled (darkest and brightest 0.5% clipped),
+// 3) given a gentle S-curve, 4) sharpened with an unsharp mask, and
+// 5) Atkinson dithered, which keeps highlights and shadows clean (it drops a quarter of
+// the error) and reads punchier on e-paper than Floyd-Steinberg or ordered dithering.
+bool rgbToEpaper(const uint8_t* rgb, int w, int h, uint8_t* out, int outW, int outH) {
+  if (!rgb || w <= 0 || h <= 0) return false;
+  const int n = outW * outH;
+  int16_t* lum = (int16_t*)ps_malloc(n * sizeof(int16_t));
+  int16_t* blur = (int16_t*)ps_malloc(n * sizeof(int16_t));
+  if (!lum || !blur) {
+    free(lum);
+    free(blur);
     return false;
   }
 
-  memset(photoBW, 0, sizeof(photoBW));
-  static const uint8_t bayer4[16] = {
-     0,  8,  2, 10,
-    12,  4, 14,  6,
-     3, 11,  1,  9,
-    15,  7, 13,  5
-  };
-
-  for (int y = 0; y < PHOTO_BW_H; y++) {
-    size_t sy = (size_t)y * fb->height / PHOTO_BW_H;
-    for (int x = 0; x < PHOTO_BW_W; x++) {
-      size_t sx = (size_t)x * fb->width / PHOTO_BW_W;
-      size_t src = (sy * fb->width + sx) * 3;
-      uint8_t r = rgb[src + 0];
-      uint8_t g = rgb[src + 1];
-      uint8_t b = rgb[src + 2];
-      int luminance = (30 * r + 59 * g + 11 * b) / 100;
-      int threshold = 62 + bayer4[(y & 3) * 4 + (x & 3)] * 11;
-      if (luminance < threshold) {
-        size_t bit = (size_t)y * PHOTO_BW_W + x;
-        photoBW[bit >> 3] |= (0x80 >> (bit & 7));
+  // 1) Crop to the output aspect ratio, then average each output pixel's source box.
+  float cropW = w, cropH = h;
+  if ((float)w / h > (float)outW / outH) cropW = h * (float)outW / outH;
+  else cropH = w * (float)outH / outW;
+  float x0 = (w - cropW) / 2, y0 = (h - cropH) / 2;
+  float sx = cropW / outW, sy = cropH / outH;
+  uint32_t hist[256] = {0};
+  for (int y = 0; y < outH; y++) {
+    int ya = (int)(y0 + y * sy), yb = max(ya + 1, (int)(y0 + (y + 1) * sy));
+    for (int x = 0; x < outW; x++) {
+      int xa = (int)(x0 + x * sx), xb = max(xa + 1, (int)(x0 + (x + 1) * sx));
+      uint32_t sum = 0, count = 0;
+      for (int yy = ya; yy < yb && yy < h; yy++) {
+        const uint8_t* p = rgb + ((size_t)yy * w + xa) * 3;
+        for (int xx = xa; xx < xb && xx < w; xx++, p += 3) {
+          sum += 77 * p[0] + 150 * p[1] + 29 * p[2];  // Rec.601 luma, x256
+          count++;
+        }
       }
+      int v = count ? (int)(sum / (count * 256)) : 0;
+      lum[y * outW + x] = v;
+      hist[v]++;
     }
   }
 
-  free(rgb);
-  photoBWValid = true;
+  // 2) Auto levels from the histogram; the gain is capped so a nearly flat scene
+  // (a blank wall) does not turn into amplified noise.
+  int lo = 0, hi = 255;
+  for (uint32_t acc = 0; lo < 255 && (acc += hist[lo]) < (uint32_t)n / 200; lo++) {}
+  for (uint32_t acc = 0; hi > 0 && (acc += hist[hi]) < (uint32_t)n / 200; hi--) {}
+  if (hi - lo < 64) {
+    int mid = (hi + lo) / 2;
+    lo = max(0, mid - 32);
+    hi = min(255, mid + 32);
+  }
+
+  // 3) Levels and S-curve through one lookup table. (A gamma lift was tried on sample
+  // photos and washed out mid-tones such as petals and sky, so the curve stays linear.)
+  uint8_t curve[256];
+  for (int v = 0; v < 256; v++) {
+    float t = constrain((v - lo) / (float)(hi - lo), 0.0f, 1.0f);
+    t = t + 0.35f * t * (1 - t) * (2 * t - 1);  // gentle S-curve for contrast
+    curve[v] = (uint8_t)constrain((int)lroundf(t * 255), 0, 255);
+  }
+  for (int i = 0; i < n; i++) lum[i] = curve[lum[i]];
+
+  // 4) Unsharp mask: v + 0.8 * (v - 3x3 box blur).
+  for (int y = 0; y < outH; y++) {
+    for (int x = 0; x < outW; x++) {
+      int sum = 0, count = 0;
+      for (int dy = -1; dy <= 1; dy++) {
+        int yy = y + dy;
+        if (yy < 0 || yy >= outH) continue;
+        for (int dx = -1; dx <= 1; dx++) {
+          int xx = x + dx;
+          if (xx < 0 || xx >= outW) continue;
+          sum += lum[yy * outW + xx];
+          count++;
+        }
+      }
+      blur[y * outW + x] = sum / count;
+    }
+  }
+  for (int i = 0; i < n; i++) lum[i] = constrain(lum[i] + (lum[i] - blur[i]) * 4 / 5, 0, 255);
+
+  // 5) Atkinson dither: 1/8 of the error to each of six neighbours.
+  memset(out, 0, (n + 7) / 8);
+  for (int y = 0; y < outH; y++) {
+    for (int x = 0; x < outW; x++) {
+      int i = y * outW + x;
+      int v = lum[i];
+      int q = v < 128 ? 0 : 255;
+      if (!q) out[i >> 3] |= 0x80 >> (i & 7);
+      int e = (v - q) / 8;
+      if (!e) continue;
+      if (x + 1 < outW) lum[i + 1] += e;
+      if (x + 2 < outW) lum[i + 2] += e;
+      if (y + 1 < outH) {
+        if (x > 0) lum[i + outW - 1] += e;
+        lum[i + outW] += e;
+        if (x + 1 < outW) lum[i + outW + 1] += e;
+      }
+      if (y + 2 < outH) lum[i + 2 * outW] += e;
+    }
+  }
+  free(lum);
+  free(blur);
   return true;
+}
+
+// Decodes a camera frame or a stored JPEG and converts it into photoBW.
+bool imageToPhotoBW(const uint8_t* data, size_t len, pixformat_t format, int w, int h) {
+  uint8_t* rgb = (uint8_t*)ps_malloc((size_t)w * h * 3);
+  if (!rgb) return false;
+  bool ok = fmt2rgb888(data, len, format, rgb) && rgbToEpaper(rgb, w, h, photoBW, PHOTO_W, PHOTO_H);
+  free(rgb);
+  photoBWValid = ok;
+  return ok;
+}
+
+bool frameToBW(camera_fb_t* fb) {
+  if (!fb || !fb->buf || fb->width == 0 || fb->height == 0) return false;
+  return imageToPhotoBW(fb->buf, fb->len, fb->format, fb->width, fb->height);
 }
 
 bool capturePreviewFrame() {
@@ -3012,16 +3095,31 @@ bool capturePreviewFrame() {
   return ok;
 }
 
-void drawPhotoBitmap(const char* title) {
-  drawHeader(title);
-  if (photoBWValid) ui.drawBitmap(ROW_X, HEADER_H + 1, photoBW, PHOTO_BW_W, PHOTO_BW_H, GxEPD_BLACK);
-  else drawEmptyState("No image available", currentScreen == SCREEN_CAMERA ? "The camera did not return a frame." : "This photo has no e-paper version.");
-  if (currentScreen == SCREEN_CAMERA) {
-    drawFooter("Press: photo   Down: gallery   Left: back", photoMessage);
+// A black label box with white text, laid over a full-screen photo.
+void drawPhotoTag(int x, int y, const String& text) {
+  int w = text.length() * 6 + 12;
+  ui.fillRoundRect(x, y, w, 17, 4, GxEPD_BLACK);
+  ui.setTextColor(GxEPD_WHITE);
+  ui.setTextSize(1);
+  ui.setCursor(x + 6, y + 5);
+  ui.print(text);
+  ui.setTextColor(GxEPD_BLACK);
+}
+
+// Photos use the whole panel; the name, position and controls sit in small tags.
+void drawPhotoScreen() {
+  bool camera = currentScreen == SCREEN_CAMERA;
+  if (photoBWValid) ui.drawBitmap(0, 0, photoBW, PHOTO_W, PHOTO_H, GxEPD_BLACK);
+  else drawEmptyState("No image available", camera ? "The camera did not return a frame." : "This photo could not be read.");
+  if (camera) {
+    drawPhotoTag(4, 4, photoMessage.length() ? "CAMERA  " + photoMessage : String("CAMERA"));
+    drawPhotoTag(4, UI_H - 21, "Press: photo   Down: gallery   Left: back");
   } else {
     bool isSS = photoCount && photoIndex < photoCount && screensaverPhoto == photoNames[photoIndex];
-    drawFooter(isSS ? "Press: remove screen saver   Up/down: photo   Left: back" : "Press: set screen saver   Up/down: photo   Left: back",
-               String(photoIndex + 1) + "/" + String(photoCount));
+    String name = photoCount && photoIndex < photoCount ? photoNames[photoIndex] : String("PHOTO");
+    drawPhotoTag(4, 4, name + "  " + String(photoIndex + 1) + "/" + String(photoCount) + (isSS ? "  SCREEN SAVER" : ""));
+    drawPhotoTag(4, UI_H - 21, isSS ? "Press: remove screen saver   Up/down: photo   Left: back"
+                                    : "Press: set screen saver   Up/down: photo   Left: back");
   }
 }
 
@@ -3032,6 +3130,21 @@ void renderCameraPreview() {
   if (!capturePreviewFrame()) photoBWValid = false;
   lastCameraPreviewAt = millis();
   render(false);
+}
+
+String photoStem(const String& name) {
+  int dot = name.lastIndexOf('.');
+  return dot >= 0 ? name.substring(0, dot) : name;
+}
+
+// The e-paper version of each photo: "INK2" then the 416x240 1-bit image. Files without the
+// header (v0.6's 400x168 thumbnails) are rebuilt from the JPEG the first time they are viewed.
+bool savePhotoBW(const String& name) {
+  File f = storageFS->open(String(DIR_THUMBS "/") + photoStem(name) + ".bin", FILE_WRITE);
+  if (!f) return false;
+  bool ok = f.write((const uint8_t*)PHOTO_BW_MAGIC, 4) == 4 && f.write(photoBW, PHOTO_BW_BYTES) == PHOTO_BW_BYTES;
+  f.close();
+  return ok;
 }
 
 bool capturePhoto() {
@@ -3064,18 +3177,9 @@ bool capturePhoto() {
   storageFault = !saved;
   photoMessage = saved ? "Saved " + String(filename) : (outOfSpace ? "Not saved: storage full" : "Not saved: write failed");
 
-  bool thumbOK = frameToBW(fb);
+  bool bwOK = frameToBW(fb);
   esp_camera_fb_return(fb);
-
-  if (saved && thumbOK) {
-    String stem = String(filename);
-    stem.replace(".jpg", ".bin");
-    File thumb = storageFS->open(String(DIR_THUMBS "/") + stem, FILE_WRITE);
-    if (thumb) {
-      thumb.write(photoBW, sizeof(photoBW));
-      thumb.close();
-    }
-  }
+  if (saved && bwOK) savePhotoBW(filename);
 
   if (saved) {
     scanPhotos();
@@ -3086,22 +3190,48 @@ bool capturePhoto() {
   return saved;
 }
 
+// Rebuilds a photo's e-paper version from its JPEG.
+bool rebuildPhotoBW(const String& name) {
+  File f = storageFS->open(String(DIR_PHOTOS "/") + name, FILE_READ);
+  if (!f) return false;
+  size_t len = f.size();
+  uint8_t* jpg = (uint8_t*)ps_malloc(len);
+  bool ok = jpg && f.read(jpg, len) == len;
+  f.close();
+  int w = 0, h = 0;
+  ok = ok && jpegSize(jpg, len, w, h) && imageToPhotoBW(jpg, len, PIXFORMAT_JPEG, w, h);
+  free(jpg);
+  if (ok) savePhotoBW(name);
+  return ok;
+}
+
 bool loadPhotoThumbnail(int index) {
   if (index < 0 || index >= photoCount) return false;
-  String stem = photoNames[index];
-  int dot = stem.lastIndexOf('.');
-  if (dot >= 0) stem = stem.substring(0, dot);
-  String path = DIR_THUMBS "/" + stem + ".bin";
-  File f = storageFS->open(path, FILE_READ);
-  if (!f || f.size() != PHOTO_BW_BYTES) {
-    if (f) f.close();
-    photoBWValid = false;
-    return false;
+  File f = storageFS->open(String(DIR_THUMBS "/") + photoStem(photoNames[index]) + ".bin", FILE_READ);
+  char magic[4] = {0};
+  bool ok = f && f.size() == 4 + PHOTO_BW_BYTES && f.read((uint8_t*)magic, 4) == 4 &&
+            memcmp(magic, PHOTO_BW_MAGIC, 4) == 0 && f.read(photoBW, PHOTO_BW_BYTES) == PHOTO_BW_BYTES;
+  if (f) f.close();
+  if (!ok) ok = rebuildPhotoBW(photoNames[index]);
+  photoBWValid = ok;
+  return ok;
+}
+
+// Width and height from a JPEG's start-of-frame marker.
+bool jpegSize(const uint8_t* jpg, size_t len, int& w, int& h) {
+  size_t i = 2;
+  while (i + 9 < len) {
+    if (jpg[i] != 0xFF) return false;
+    uint8_t marker = jpg[i + 1];
+    size_t segLen = (jpg[i + 2] << 8) | jpg[i + 3];
+    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+      h = (jpg[i + 5] << 8) | jpg[i + 6];
+      w = (jpg[i + 7] << 8) | jpg[i + 8];
+      return w > 0 && h > 0;
+    }
+    i += 2 + segLen;
   }
-  size_t got = f.read(photoBW, PHOTO_BW_BYTES);
-  f.close();
-  photoBWValid = got == PHOTO_BW_BYTES;
-  return photoBWValid;
+  return false;
 }
 
 void toggleCurrentPhotoScreensaver() {
