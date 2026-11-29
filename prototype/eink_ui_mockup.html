@@ -3,20 +3,53 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ink Handheld v0.6 · 416×240 Prototype</title>
+<title>Ink Handheld Prototype</title>
 <style>
-:root{--paper:#eee9d5;--ink:#111;--case:#303030;--bg:#d6d3cb;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#171717;padding:22px}.layout{max-width:1160px;margin:auto;display:grid;grid-template-columns:minmax(680px,1fr) 330px;gap:22px}.device{background:var(--case);border-radius:26px;padding:24px;box-shadow:0 18px 45px #0003;overflow:auto}.screen-wrap{width:666px;height:384px;max-width:100%;overflow:hidden;margin:auto;background:#111;border:3px solid #111}.screen{width:416px;height:240px;transform:scale(1.6);transform-origin:top left;background:var(--paper);color:var(--ink);font-family:"Courier New",monospace;position:relative;overflow:hidden}
-.status{height:40px;background:#111;color:#fff;position:relative}.date{position:absolute;left:8px;top:3px;font-size:7px;font-weight:700}.status-right{position:absolute;right:8px;top:3px;display:flex;gap:6px;align-items:center;font-size:7px;font-weight:700}.phone-icon{width:6px;height:9px;border:1px solid currentColor;border-radius:1px;position:relative}.phone-icon:after{content:"";position:absolute;width:1px;height:1px;background:currentColor;bottom:1px;left:2px}.title{position:absolute;left:6px;right:6px;bottom:4px;text-align:center;font-size:12px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.timer{position:absolute;left:50%;top:3px;transform:translateX(-50%);font-size:7px;font-weight:700}.body{position:absolute;left:0;right:0;top:40px;bottom:25px;padding:6px 8px}.footer{position:absolute;left:0;right:0;bottom:0;height:25px;border-top:1px solid #111;background:var(--paper);padding:7px 8px 0;font-size:6px;font-weight:700;white-space:nowrap;overflow:hidden}.menu-row{height:24px;border-radius:4px;padding:3px 10px;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:900}.menu-row.sel{background:#111;color:#fff}.menu-icon{width:15px;height:15px;display:grid;place-items:center}.menu-icon svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6}.notice-count{margin-left:auto;font-size:8px}.list-row{height:27px;border-radius:4px;padding:4px 7px;display:flex;align-items:center;gap:7px;font-size:7px}.list-row.sel{outline:1px solid #111}.list-row .grow{flex:1;min-width:0}.list-row b{font-size:8px}.check{width:13px;height:13px;border:1px solid currentColor;display:grid;place-items:center;font-size:10px;font-weight:900;flex:0 0 13px}.small{font-size:6px}.clear-btn{position:absolute;right:8px;bottom:6px;width:150px;height:27px;border:1px solid #111;border-radius:5px;display:grid;place-items:center;font-size:7px;font-weight:900}.clear-btn.sel{background:#111;color:#fff}.wheel{position:absolute;inset:0}.wheel-center{position:absolute;left:166px;top:45px;width:86px;height:86px;border:2px double #111;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:900}.wheel-option{position:absolute;font-weight:900;text-align:center}.wheel-option.top{left:140px;top:8px;width:136px;font-size:12px}.wheel-option.right{left:288px;top:77px;width:120px;font-size:8px}.wheel-option.bottom{left:140px;bottom:8px;width:136px;font-size:9px}.wheel-option.left{left:6px;top:77px;width:120px;font-size:10px}.wheel:before{content:"";position:absolute;width:1px;height:45px;background:#111;left:208px;top:41px;box-shadow:0 86px #111}.wheel:after{content:"";position:absolute;height:1px;width:45px;background:#111;left:121px;top:88px;box-shadow:129px 0 #111}
-.exercise-list .list-row{height:29px}.session{display:grid;grid-template-columns:270px 119px;gap:11px;height:100%}.session-list{overflow:hidden}.session-row{height:29px;border-radius:4px;padding:5px 7px;display:flex;align-items:center;gap:8px;font-size:7px}.session-row.sel{background:#111;color:#fff}.session-actions{display:flex;flex-direction:column;gap:12px;padding-top:18px}.log-big{height:72px;border:2px solid #111;border-radius:7px;display:grid;place-items:center;font-size:22px;font-weight:900}.log-big.sel,.session-clear.sel{background:#111;color:#fff}.session-clear{height:50px;border:1px solid #111;border-radius:6px;display:grid;place-items:center;text-align:center;font-size:8px;font-weight:900}.stats{font-size:6px;font-weight:700;display:flex;gap:12px;height:20px;align-items:center;white-space:nowrap}.log-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.log-card{height:62px;border:1.5px solid #111;border-radius:6px;padding:7px;font-size:7px;font-weight:900}.log-card.sel,.last-card.sel,.save-big.sel{background:#111;color:#fff}.log-card strong{font-size:20px;display:block;text-align:center;margin-top:8px}.last-label{font-size:7px;font-weight:900;margin:8px 0 2px}.log-bottom{display:grid;grid-template-columns:112px 122px 146px;gap:8px}.last-card{height:54px;border:1px solid #111;border-radius:5px;padding:6px;font-size:7px;font-weight:900}.last-card strong{display:block;text-align:center;font-size:14px;margin-top:7px}.save-big{height:60px;border:2px solid #111;border-radius:7px;display:grid;place-items:center;font-size:22px;font-weight:900;margin-top:-6px}.reader-text{font-size:8px;line-height:1.46}.reader-note{position:absolute;left:8px;right:8px;bottom:6px;border:1px solid #111;border-radius:4px;padding:4px;font-size:6px}.lookup{display:flex;justify-content:center;gap:8px;padding-top:31px}.lookup-card{height:68px;border:1.5px solid #111;border-radius:6px;padding:8px;font-size:6px;font-weight:900}.lookup-card.sel{background:#111;color:#fff}.lookup-card strong{display:block;text-align:center;font-size:14px;margin-top:14px}.lookup-card.book{width:144px}.lookup-card.num{width:82px}.lookup-card.go{width:68px}.lookup.generic .lookup-card:first-child{width:150px;height:78px}.lookup.generic .lookup-card:last-child{width:120px;height:78px}.lookup.generic strong{font-size:22px}.hintline{font-size:7px;line-height:1.45;margin:13px 5px}.photo-wrap{height:100%;padding:0}.camera-frame{height:168px;width:400px;background:repeating-linear-gradient(45deg,#111 0 2px,#eee 2px 5px,#777 5px 7px,#eee 7px 10px);filter:grayscale(1);border:1px solid #111}.camera-frame.alt{background:radial-gradient(circle at 65% 35%,#eee 0 13%,#111 14% 22%,#ddd 23% 39%,#111 40% 48%,#eee 49%)}.sleep-screen{position:absolute;inset:0;background:var(--paper);display:flex;align-items:center;justify-content:center}.sleep-photo{width:400px;height:168px;background:radial-gradient(circle at 25% 30%,#111 0 11%,#eee 12% 24%,#111 25% 30%,#eee 31% 45%,#555 46% 56%,#eee 57%);filter:grayscale(1);border:1px solid #111}.panel{background:#f5f4ef;border-radius:16px;padding:18px;box-shadow:0 8px 24px #0002;position:sticky;top:18px}.panel h2{margin:0 0 4px}.help{font-size:13px;line-height:1.42;color:#444}.controls{display:grid;grid-template-columns:repeat(3,62px);gap:7px;justify-content:center;margin:15px 0}.controls button,.action{border:2px solid #222;background:#fff;border-radius:8px;min-height:44px;font-weight:800;cursor:pointer}.controls .up{grid-column:2}.controls .left{grid-column:1}.controls .press{grid-column:2}.controls .right{grid-column:3}.controls .down{grid-column:2}.action{width:100%;margin-top:7px}.settings-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid #ccc;font-size:13px}.settings-row input[type=range]{width:110px}.phone-preview{border:2px solid #222;border-radius:14px;background:#fff;padding:9px;margin-top:14px;max-height:200px;overflow:auto}.phone-photo{width:70px;height:54px;border:1px solid #222;display:inline-block;margin:3px;background:linear-gradient(135deg,#7390a8,#e9c078 45%,#498153);color:#fff;font-size:8px;padding:4px;vertical-align:top}@media(max-width:1050px){.layout{grid-template-columns:1fr}.panel{position:static}}@media(max-width:760px){.screen-wrap{transform:scale(.82);transform-origin:top left;margin-bottom:-68px}.device{padding:12px}}
+:root{--paper:#eee9d5;--ink:#111;--case:#303030;--bg:#d6d3cb;--panel:#f5f4ef;--text:#171717;--muted:#444;--line:#ccc;--btn:#fff;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1d1d1b;--panel:#2a2a27;--text:#eee;--muted:#bbb;--line:#444;--btn:#3a3a36}}
+:root[data-theme="dark"]{--bg:#1d1d1b;--panel:#2a2a27;--text:#eee;--muted:#bbb;--line:#444;--btn:#3a3a36}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);padding:22px 16px}
+.layout{max-width:1160px;margin:auto;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px}
+.device{background:var(--case);border-radius:26px;padding:24px;box-shadow:0 18px 45px #0003}
+.screen-wrap{width:666px;height:384px;max-width:100%;overflow:hidden;margin:auto;background:#111;border:3px solid #111}
+/* The panel is drawn at its real 416x240 pixel size and scaled up. Text uses 6x8 cells like the firmware's built-in font. */
+.screen{width:416px;height:240px;transform:scale(1.6);transform-origin:top left;background:var(--paper);color:var(--ink);font-family:"Courier New",Courier,monospace;position:relative;overflow:hidden}
+.screen *{position:absolute;white-space:pre;line-height:1}
+.t1{font-size:10px;letter-spacing:0;font-weight:700}
+.t2{font-size:20px;font-weight:700}
+.t3{font-size:30px;font-weight:700}
+.white{color:var(--paper)}
+.blk{background:var(--ink)}
+.box{border:1px solid var(--ink)}
+.r4{border-radius:4px}.r6{border-radius:6px}
+.circle{border:2px solid var(--ink);border-radius:50%}
+.hl{background:var(--ink)}
+.vl{background:var(--ink);width:1px}
+.photo{background:repeating-linear-gradient(45deg,#111 0 2px,#eee 2px 5px,#777 5px 7px,#eee 7px 10px)}
+.photo.alt{background:radial-gradient(circle at 65% 35%,#eee 0 13%,#111 14% 22%,#ddd 23% 39%,#111 40% 48%,#eee 49%)}
+.icon{width:18px;height:18px}
+.icon svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;position:static}
+.flash{filter:invert(1)}
+.panel{background:var(--panel);border-radius:16px;padding:18px;box-shadow:0 8px 24px #0002;align-self:start}
+.panel h2{margin:0 0 4px}
+.help{font-size:13px;line-height:1.42;color:var(--muted)}
+.controls{display:grid;grid-template-columns:repeat(3,62px);gap:7px;justify-content:center;margin:15px 0}
+.controls button,.action{border:2px solid #222;background:var(--btn);color:var(--text);border-radius:8px;min-height:44px;font-weight:800;cursor:pointer}
+.controls .up{grid-column:2}.controls .left{grid-column:1}.controls .press{grid-column:2}.controls .right{grid-column:3}.controls .down{grid-column:2}
+.action{width:100%;margin-top:7px}
+.settings-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:13px}
+.settings-row input[type=range]{width:110px}
+@media(max-width:1050px){.layout{grid-template-columns:1fr}}
+@media(max-width:760px){.device{padding:10px;border-radius:16px}.screen-wrap{width:100%;height:calc((100vw - 58px) * 240 / 416)}.screen{transform:scale(calc((100vw - 58px) / 416))}}
 </style>
 </head>
 <body>
 <div class="layout">
-  <div class="device"><div class="screen-wrap"><div id="screen" class="screen"></div></div></div>
+  <div class="device"><div class="screen-wrap" id="wrap"><div id="screen" class="screen"></div></div></div>
   <aside class="panel">
-    <h2>Ink Handheld v0.6</h2>
-    <div class="help">The inner display is laid out at exactly <b>416 × 240</b>. Use the arrow keys or controls below. Enter presses the joystick. Circular menus select immediately when you push a direction.</div>
+    <h2>Ink Handheld v0.7</h2>
+    <div class="help">Laid out at the panel's real <b>416 × 240</b> pixels, using the firmware's coordinates. Arrow keys move the joystick, Enter presses it. Circular menus select as soon as you push toward an item. Left always steps back.</div>
     <div class="controls">
       <button class="up" onclick="move('up')">▲</button>
       <button class="left" onclick="move('left')">◀</button><button class="press" onclick="press()">PRESS</button><button class="right" onclick="move('right')">▶</button>
@@ -24,115 +57,214 @@
     </div>
     <button class="action" onclick="sleepDevice()">Hold joystick: sleep</button>
     <button class="action" onclick="wakeDevice()">Wake device</button>
-    <div class="settings-row"><span>Phone connected</span><input id="phoneToggle" type="checkbox" checked onchange="state.phone=this.checked;render()"></div>
+    <div class="settings-row"><span>microSD card inserted</span><input id="sdToggle" type="checkbox" checked onchange="state.sd=this.checked;render()"></div>
+    <div class="settings-row"><span>Phone connected (Sync)</span><input id="phoneToggle" type="checkbox" onchange="state.phone=this.checked;render()"></div>
     <div class="settings-row"><span>Battery</span><span><input id="battery" type="range" min="0" max="100" value="82" oninput="state.battery=+this.value;render()"> <b id="batText">82%</b></span></div>
-    <div class="phone-preview"><b>Phone Sync</b><div class="help">Gallery photos stay full color on the phone. The handheld only shows the dithered black and white version.</div><div id="phonePhotos"></div></div>
+    <div class="settings-row"><span>Sample data</span><span><button onclick="emptyAll()">Empty</button> <button onclick="location.reload()">Reset</button></span></div>
   </aside>
 </div>
 <script>
-const home=['Today','Reader','Workout','Photos','Notifications','Sync','Settings'];
-const icons={
-Today:`<svg viewBox="0 0 20 20"><rect x="2" y="4" width="16" height="14"/><path d="M2 8h16M6 2v5M14 2v5"/></svg>`,
-Reader:`<svg viewBox="0 0 20 20"><path d="M2 3h7c2 0 2 2 2 2v12c0-2-2-2-2-2H2zM18 3h-7c-2 0-2 2-2 2v12c0-2 2-2 2-2h7z"/></svg>`,
-Workout:`<svg viewBox="0 0 20 20"><path d="M5 10h10M2 6v8M5 7v6M18 6v8M15 7v6"/></svg>`,
-Photos:`<svg viewBox="0 0 20 20"><rect x="2" y="5" width="16" height="12" rx="2"/><path d="M6 5l1-2h5l1 2"/><circle cx="10" cy="11" r="3"/></svg>`};
-const ex={
+// ---- layout constants: the same numbers as the firmware ----
+const W=416,H=240,HEADER_H=44,STATUS_Y=11,TITLE_Y=27,CONTENT_TOP=48,FOOTER_LINE_Y=215,FOOTER_TEXT_Y=224,ROW_X=8,ROW_W=400,TX=18,LIST_BUTTON_Y=184;
+const HOME=['Today','Reader','Workout','Photos','Notifications','Sync','Settings'];
+const ICONS={
+Today:'<rect x="2" y="4" width="16" height="14"/><path d="M2 8h16M6 2v5M14 2v5"/>',
+Reader:'<rect x="2" y="3" width="16" height="14"/><path d="M10 4v12M4 6l4 1M12 7l4-1"/>',
+Workout:'<path d="M5 10h10M2 6v8M5 7v6M18 6v8M15 7v6"/>',
+Photos:'<rect x="2" y="5" width="16" height="12" rx="2"/><path d="M6 5l1-2h5l1 2"/><circle cx="10" cy="11" r="3"/>',
+Notifications:'<path d="M5 14V9a5 5 0 0 1 10 0v5M3 14h14M8 17h4"/>',
+Sync:'<rect x="2" y="3" width="8" height="14" rx="2"/><path d="M13 7q2 3 0 6M16 5q3 5 0 10"/>',
+Settings:'<circle cx="10" cy="10" r="5"/><circle cx="10" cy="10" r="2"/><path d="M10 1v3M10 16v3M1 10h3M16 10h3M4 4l2 2M14 14l2 2M4 16l2-2M14 6l2-2"/>'};
+const EX={
 push:[['Bench Press',185,3,8,165,6,145],['Incline Bench Press',135,3,8,115,6,100],['DB Bench Press',70,3,10,60,8,50],['Incline DB Bench',60,3,10,50,8,45],['DB Shoulder Press',45,3,10,35,8,30],['Flyes',30,3,12,25,10,20],['Pec Deck',110,3,12,90,10,75],['Push Up',0,3,18,0,12,0],['Incline Push Up',0,3,20,0,15,0],['Decline Push Up',0,3,12,0,8,0],['Tricep Extension',45,3,12,35,9,30],['Tricep Pushdown',70,3,12,55,10,45],['Skull Crusher',60,3,10,50,7,40]],
 back:[['Close Grip Pull Up',0,3,9,0,6,0],['Wide Grip Pull Up',0,3,8,0,5,0],['Close Grip Row',120,3,10,100,8,85],['Wide Grip Row',115,3,10,95,8,80],['Reverse Grip Row',110,3,10,90,8,75],['Cable Row',140,3,10,120,8,105],['Barbell Row',155,3,8,135,6,115],['Lat Pulldown',140,3,10,120,8,100],['Face Pull',70,3,15,55,12,45],['Bicep Curl',35,3,10,30,7,25],['Cable Curl',50,3,12,40,9,35],['Lat Prayer',75,3,12,60,9,50],['Deadlift',275,3,5,245,4,225]],
 legs:[['Squat',225,3,8,185,6,165],['Split Squat',50,3,10,40,8,30],['Sissy Squat',0,3,10,0,7,0],['Leg Extension',120,3,12,100,9,85],['Hamstring Curl',100,3,12,85,9,70],['Pistol Squat',0,3,6,0,4,0],['Side Lunge',40,3,10,30,8,20],['Leg Press',360,3,10,315,8,270]]};
-const bodyweight=new Set(['Push Up','Incline Push Up','Decline Push Up','Close Grip Pull Up','Wide Grip Pull Up','Squat','Split Squat','Sissy Squat','Pistol Squat','Side Lunge']);
-const bibleBooks=['Genesis','Exodus','Leviticus','Numbers','Deuteronomy','Joshua','Judges','Ruth','1 Samuel','2 Samuel','1 Kings','2 Kings','1 Chronicles','2 Chronicles','Ezra','Nehemiah','Esther','Job','Psalms','Proverbs','Ecclesiastes','Song of Solomon','Isaiah','Jeremiah','Lamentations','Ezekiel','Daniel','Hosea','Joel','Amos','Obadiah','Jonah','Micah','Nahum','Habakkuk','Zephaniah','Haggai','Zechariah','Malachi','Matthew','Mark','Luke','John','Acts','Romans','1 Corinthians','2 Corinthians','Galatians','Ephesians','Philippians','Colossians','1 Thessalonians','2 Thessalonians','1 Timothy','2 Timothy','Titus','Philemon','Hebrews','James','1 Peter','2 Peter','1 John','2 John','3 John','Jude','Revelation'];
-const books=[
-{name:'Holy Bible KJV.txt',bookmarks:[0,4],pages:['Genesis 1:1 In the beginning God created the heaven and the earth. This sample page represents Bible text stored locally on the device.','Psalm 23:1 The Lord is my shepherd. Multiple bookmarks can be kept in the same book.','Matthew 5:3 Blessed are the poor in spirit.','John 1:1 In the beginning was the Word, and the Word was with God, and the Word was God.','John 3:16 For God so loved the world, that he gave his only begotten Son.','Romans 8:28 And we know that all things work together for good to them that love God.']},
-{name:'The Hobbit.txt',bookmarks:[1],pages:['Chapter I. An Unexpected Party. This is sample reader text for a normal book.','Chapter II. Roast Mutton. Reopening a book returns to the newest bookmark.','Chapter III. A Short Rest. Left and right turn pages. Down exits the book.','Chapter IV. Over Hill and Under Hill. Reader Tools contains bookmarks and Chapter Lookup.']}
-];
-const state={screen:'home',sel:0,battery:82,phone:true,goals:[{t:'Finish senior design notes',d:false},{t:'Gym',d:false},{t:'Read',d:true}],notifications:['Class moved to 2:30 PM','Package delivered','Workout list synced'],cat:'push',editing:false,exerciseSel:0,routineEditSel:0,routines:{push:['Bench Press','Incline DB Bench','DB Shoulder Press','Pec Deck','Tricep Pushdown'],back:['Wide Grip Pull Up','Cable Row','Lat Pulldown','Face Pull','Bicep Curl'],legs:['Squat','Split Squat','Leg Extension','Hamstring Curl']},activeRoutine:[],routinePos:-1,active:null,sets:3,reps:8,weight:0,finalReps:8,finalWeight:0,logField:0,history:[],workoutStart:null,workoutDurationMs:0,timerBucket:0,photos:[{name:'IMG_00003.jpg',kind:'alt'},{name:'IMG_00002.jpg',kind:''},{name:'IMG_00001.jpg',kind:'alt'}],photoIndex:0,screensaver:'IMG_00002.jpg',sleeping:false,bookIndex:0,page:0,readerNote:'',bookmarkSel:0,bibleBook:42,bibleChapter:3,bibleVerse:16,lookupField:0,lookupMessage:''};
+const BODYWEIGHT=new Set(['Push Up','Incline Push Up','Decline Push Up','Close Grip Pull Up','Wide Grip Pull Up','Squat','Split Squat','Sissy Squat','Pistol Squat','Side Lunge']);
+const BIBLE=['Genesis','Exodus','Leviticus','Numbers','Deuteronomy','Joshua','Judges','Ruth','1 Samuel','2 Samuel','1 Kings','2 Kings','1 Chronicles','2 Chronicles','Ezra','Nehemiah','Esther','Job','Psalms','Proverbs','Ecclesiastes','Song of Solomon','Isaiah','Jeremiah','Lamentations','Ezekiel','Daniel','Hosea','Joel','Amos','Obadiah','Jonah','Micah','Nahum','Habakkuk','Zephaniah','Haggai','Zechariah','Malachi','Matthew','Mark','Luke','John','Acts','Romans','1 Corinthians','2 Corinthians','Galatians','Ephesians','Philippians','Colossians','1 Thessalonians','2 Thessalonians','1 Timothy','2 Timothy','Titus','Philemon','Hebrews','James','1 Peter','2 Peter','1 John','2 John','3 John','Jude','Revelation'];
+let books=[
+{name:'Holy Bible KJV.txt',bookmarks:[0,4],pages:['Genesis 1:1 In the beginning God created the heaven and the earth. And the earth was without form, and void; and darkness was upon the face of the deep.','Psalm 23:1 The Lord is my shepherd; I shall not want. He maketh me to lie down in green pastures.','Matthew 5:3 Blessed are the poor in spirit: for theirs is the kingdom of heaven.','John 1:1 In the beginning was the Word, and the Word was with God, and the Word was God.','John 3:16 For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.','Romans 8:28 And we know that all things work together for good to them that love God.']},
+{name:'The Hobbit.txt',bookmarks:[1],pages:['Chapter I. An Unexpected Party. In a hole in the ground there lived a hobbit. Not a nasty, dirty, wet hole, filled with the ends of worms and an oozy smell.','Chapter II. Roast Mutton. Reopening a book returns to its newest bookmark.','Chapter III. A Short Rest. Left and right turn pages. Down, or Left on the first page, goes back to the books.','Chapter IV. Over Hill and Under Hill. Reader Tools holds bookmarks and Chapter Lookup.']}];
+const state={screen:'home',sel:0,battery:82,phone:false,sd:true,migrated:0,
+ goals:[{t:'Finish senior design notes',d:false},{t:'Gym: push day',d:false},{t:'Read for 20 minutes',d:true}],
+ notifications:['Class moved to 2:30 PM','Package delivered','Workout list synced'],
+ cat:'push',editing:false,exerciseSel:0,routineEditSel:0,
+ routines:{push:['Bench Press','Incline DB Bench','DB Shoulder Press','Pec Deck','Tricep Pushdown'],back:['Wide Grip Pull Up','Cable Row','Lat Pulldown','Face Pull','Bicep Curl'],legs:['Squat','Split Squat','Leg Extension','Hamstring Curl']},
+ activeRoutine:[],routinePos:-1,active:null,sets:3,reps:8,weight:0,finalReps:8,finalWeight:0,logField:0,history:[],workoutStart:null,workoutDurationMs:0,timerBucket:0,
+ photos:[{name:'IMG_00003.jpg',kind:'alt'},{name:'IMG_00002.jpg',kind:''},{name:'IMG_00001.jpg',kind:'alt'}],photoIndex:0,photoMessage:'',screensaver:'IMG_00002.jpg',
+ sleeping:false,bookIndex:0,page:0,readerNote:'',bookmarkSel:0,bibleBook:42,bibleChapter:3,bibleVerse:16,lookupField:0,lookupMessage:'',syncReturn:'home',settingsSel:0};
 const screen=document.getElementById('screen');
-function dateText(){return new Date().toLocaleDateString(undefined,{month:'short',day:'numeric'}).toUpperCase()}
-function formatDuration(ms){let s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`:`${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`}
-function elapsed(){return state.workoutStart?formatDuration(Date.now()-state.workoutStart):'00:00'}
-function status(title,timer=false){return `<div class="status"><span class="date">${dateText()}</span>${timer&&state.workoutStart?`<span class="timer">TIME ${elapsed()}</span>`:''}<span class="status-right">${state.phone?'<span class="phone-icon"></span>':''}<span>${state.battery}%</span></span><div class="title">${title}</div></div>`}
-function shell(title,body,footer,timer=false){return `${status(title,timer)}<div class="body">${body}</div><div class="footer">${footer}</div>`}
-function menu(){return home.map((x,i)=>`<div class="menu-row ${i===state.sel?'sel':''}">${icons[x]?`<span class="menu-icon">${icons[x]}</span>`:''}<span>${x}</span>${x==='Notifications'?`<span class="notice-count">${state.notifications.length}</span>`:''}</div>`).join('')}
-function wheel(t,r,b,l,c){return `<div class="wheel"><div class="wheel-option top">${t}</div><div class="wheel-option right">${r}</div><div class="wheel-option bottom">${b}</div><div class="wheel-option left">${l}</div><div class="wheel-center">${c}</div></div>`}
-function list(){return ex[state.cat]}function findEx(n){return Object.values(ex).flat().find(e=>e[0]===n)}function weight(n,w){return w===0&&bodyweight.has(n)?'BW':`${w} lb`}function currentBook(){return books[state.bookIndex]}function isBible(){return currentBook().name.toLowerCase().includes('bible')}
-function renderPhone(){document.getElementById('batText').textContent=state.battery+'%';document.getElementById('phonePhotos').innerHTML=state.photos.map(p=>`<div class="phone-photo">COLOR<br>${p.name}</div>`).join('')}
-function visibleSlice(arr,sel,n=5){let first=Math.min(Math.max(0,sel-2),Math.max(0,arr.length-n));return [arr.slice(first,first+n),first]}
-function render(){
- if(state.sleeping){screen.innerHTML=state.screensaver?`<div class="sleep-screen"><div class="sleep-photo"></div></div>`:`<div class="sleep-screen"><b>Sleeping<br><small>press joystick to wake</small></b></div>`;renderPhone();return}
- if(state.screen==='home')screen.innerHTML=shell('INK',menu(),'Move: joystick   Select: press   Sleep: hold');
- else if(state.screen==='today'){let [rows,first]=visibleSlice(state.goals,state.sel,5);let html=rows.map((g,j)=>{let i=first+j;return`<div class="list-row ${i===state.sel?'sel':''}"><span class="check">${g.d?'✓':''}</span><span class="grow"><b>${g.t}</b></span></div>`}).join('');html+=`<div class="clear-btn ${state.sel===state.goals.length?'sel':''}">CLEAR COMPLETED</div>`;screen.innerHTML=shell('TODAY',html,'Up/down: navigate   Press: check / clear   Left: back')}
- else if(state.screen==='workoutHub')screen.innerHTML=shell('WORKOUT',wheel('WORKOUT','ADD EXERCISE','HISTORY','EXIT','GYM'),'Push a direction to select',true);
- else if(state.screen==='category')screen.innerHTML=shell(state.editing?'ADD / ROUTINE':'CHOOSE WORKOUT',wheel('PUSH','BACK','LEGS','EXIT',state.editing?'EDIT':'START'),'Push a direction to select',true);
- else if(state.screen==='exerciseList'){let all=[null,...list()];let [rows,first]=visibleSlice(all,state.exerciseSel,5);let html=rows.map((e,j)=>{let i=first+j;if(!e)return`<div class="list-row ${i===state.exerciseSel?'sel':''}"><div class="grow"><b>START ROUTINE (${state.routines[state.cat].length})</b></div></div>`;return`<div class="list-row ${i===state.exerciseSel?'sel':''}"><div class="grow"><b>${e[0]}</b></div><span>PB ${e[1]||'--'} · ${e[2]}×${e[3]} ${weight(e[0],e[4])}</span></div>`}).join('');screen.innerHTML=shell(`${state.cat.toUpperCase()} WORKOUT`,html,'Up/down: browse   Press: open   Left: categories',true)}
- else if(state.screen==='routineEdit'){let [rows,first]=visibleSlice(list(),state.routineEditSel,5);let html=rows.map((e,j)=>{let i=first+j,rank=state.routines[state.cat].indexOf(e[0])+1;return`<div class="list-row ${i===state.routineEditSel?'sel':''}"><span class="check">${rank?'■':''}</span><div class="grow"><b>${e[0]}</b></div><span>${rank?'#'+rank:'optional'}</span></div>`}).join('');screen.innerHTML=shell(`EDIT ${state.cat.toUpperCase()} ROUTINE`,html,'Press: add/remove. Added order = workout order. Left: back',true)}
- else if(state.screen==='workoutComplete'){screen.innerHTML=shell('WORKOUT COMPLETE',`<div style="text-align:center;padding-top:28px"><div style="font-size:8px;font-weight:900">${state.cat.toUpperCase()} · ${state.activeRoutine.length} EXERCISES</div><div style="margin:18px auto 0;width:230px;height:70px;border:2px solid #111;border-radius:8px;display:grid;place-items:center"><div><div style="font-size:7px;font-weight:900">TOTAL TIME</div><div style="font-size:26px;font-weight:900;margin-top:4px">${formatDuration(state.workoutDurationMs)}</div></div></div></div>`,'Press, left, or down: workout menu')}
- else if(state.screen==='log'){let e=state.active;let main=[['SETS',state.sets],['REPS',state.reps],['WEIGHT',weight(e[0],state.weight)]].map((a,i)=>`<div class="log-card ${state.logField===i?'sel':''}">${a[0]}<strong>${a[1]}</strong></div>`).join('');let last=[['REPS',state.finalReps],['WEIGHT',weight(e[0],state.finalWeight)]].map((a,i)=>`<div class="last-card ${state.logField===i+3?'sel':''}">${a[0]}<strong>${a[1]}</strong></div>`).join('');screen.innerHTML=shell(e[0],`<div class="stats"><span>PB ${e[1]?e[1]+' lb':'--'}</span><span>LAST ${e[2]}×${e[3]} @ ${weight(e[0],e[4])}</span><span>FINAL ${e[5]} @ ${weight(e[0],e[6])}</span></div><div class="log-grid">${main}</div><div class="last-label">LAST SET</div><div class="log-bottom">${last}<div class="save-big ${state.logField===5?'sel':''}">LOG</div></div>`,'Left/right: field   Up/down: change   Press: next/log',true)}
- else if(state.screen==='history'){let html=state.history.length?state.history.slice(0,4).map((h,i)=>`<div class="list-row ${i===state.sel?'sel':''}"><div class="grow"><b>${h.name}</b><div class="small">last ${h.finalReps} @ ${weight(h.name,h.finalWeight)}</div></div><span>${h.sets}×${h.reps} @ ${weight(h.name,h.weight)}</span></div>`).join(''):'<div class="hintline"><b>No workouts logged yet.</b></div>';screen.innerHTML=shell('WORKOUT HISTORY',html,'Press: repeat exercise   Left: back',true)}
- else if(state.screen==='readerList'){let html=books.map((b,i)=>`<div class="list-row ${i===state.sel?'sel':''}"><div class="grow"><b>${b.name}</b></div><span>${b.bookmarks.length} bookmarks</span></div>`).join('');screen.innerHTML=shell('READER',html,'Press: open   Left: back')}
- else if(state.screen==='readerPage')screen.innerHTML=shell(currentBook().name,`<div class="reader-text">${currentBook().pages[state.page]}</div>${state.readerNote?`<div class="reader-note">${state.readerNote}</div>`:''}`,'Left/right: page   Down: exit book   Press: tools');
- else if(state.screen==='readerTools')screen.innerHTML=shell('READER TOOLS',wheel('BOOKMARK','BOOKMARKS',isBible()?'BIBLE LOOKUP':'CHAPTER LOOKUP','BACK','READ'),'Push a direction to select');
- else if(state.screen==='bookmarks'){let b=currentBook(),html=b.bookmarks.length?b.bookmarks.map((p,i)=>`<div class="list-row ${i===state.bookmarkSel?'sel':''}"><div class="grow"><b>Bookmark ${i+1}</b></div><span>${Math.round((p+1)/b.pages.length*100)}%</span></div>`).join(''):'<div class="hintline"><b>No bookmarks yet.</b></div>';screen.innerHTML=shell('BOOKMARKS',html,'Up/down: choose   Press: open   Right: delete   Left: back')}
- else if(state.screen==='lookup'){if(isBible()){let cards=[['BOOK',bibleBooks[state.bibleBook],'book'],['CHAPTER',state.bibleChapter,'num'],['VERSE',state.bibleVerse,'num'],['GO','GO','go']].map((a,i)=>`<div class="lookup-card ${a[2]} ${state.lookupField===i?'sel':''}">${a[0]}<strong>${a[1]}</strong></div>`).join('');screen.innerHTML=shell('BIBLE LOOKUP',`<div class="lookup">${cards}</div><div class="hintline">Find: ${bibleBooks[state.bibleBook]} ${state.bibleChapter}:${state.bibleVerse}<br>${state.lookupMessage}</div>`,'Left/right: field   Up/down: change   Press: next/go')}else{let cards=`<div class="lookup generic"><div class="lookup-card ${state.lookupField===0?'sel':''}">CHAPTER<strong>${state.bibleChapter}</strong></div><div class="lookup-card ${state.lookupField===1?'sel':''}">FIND<strong>GO</strong></div></div><div class="hintline">Looks for Chapter ${state.bibleChapter} or Chapter ${toRoman(state.bibleChapter)}.<br>${state.lookupMessage}</div>`;screen.innerHTML=shell('CHAPTER LOOKUP',cards,'Left/right: field   Up/down: change   Press: next/go')}}
- else if(state.screen==='photoHub')screen.innerHTML=shell('PHOTOS',wheel('CAMERA','GALLERY','PHONE SYNC','EXIT','PHOTO'),'Push a direction to select');
- else if(state.screen==='camera')screen.innerHTML=shell('CAMERA','<div class="photo-wrap"><div class="camera-frame"></div></div>','Press: photo   Left: back   Down/right: gallery');
- else if(state.screen==='gallery'){let html=state.photos.slice(0,5).map((p,i)=>`<div class="list-row ${i===state.photoIndex?'sel':''}"><div class="grow"><b>${p.name}</b></div><span>${state.screensaver===p.name?'screensaver':i===0?'newest':''}</span></div>`).join('');screen.innerHTML=shell('PHOTO GALLERY',html,'Up/down: browse   Press: view   Left: back')}
- else if(state.screen==='photoView'){let p=state.photos[state.photoIndex];screen.innerHTML=shell(p.name,`<div class="photo-wrap"><div class="camera-frame ${p.kind}"></div></div>`,`${state.screensaver===p.name?'Press: remove screensaver':'Press: set screensaver'}   Up/down: photo   Left: gallery`)}
- else if(state.screen==='notifications'){let [rows,first]=visibleSlice(state.notifications,state.sel,4);let html=rows.map((n,j)=>{let i=first+j;return`<div class="list-row ${i===state.sel?'sel':''}"><div class="grow"><b>${n}</b></div></div>`}).join('');if(!state.notifications.length)html='<div class="hintline"><b>Nothing new.</b></div>';html+=`<div class="clear-btn ${state.sel===state.notifications.length?'sel':''}" style="width:164px">CLEAR NOTIFICATIONS</div>`;screen.innerHTML=shell('NOTIFICATIONS',html,'Up/down: navigate   Press: clear button   Left: back')}
- else if(state.screen==='sync')screen.innerHTML=shell('SYNC MODE','<div class="hintline"><b>Connect phone to INK-A3F219</b><br><br>Password: inkdevice<br>Open 192.168.4.1<br><br>Books, lists and full-color photos sync here.</div>','Press or Left: exit sync');
- else screen.innerHTML=shell(state.screen.toUpperCase(),'<div class="hintline"><b>Prototype section</b></div>','Left: back');
- renderPhone();
+
+// ---- drawing helpers, one per firmware helper ----
+let out='';
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function rect(x,y,w,h,cls){out+=`<div class="${cls}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"></div>`}
+function text(x,y,s,size=1,white=false){out+=`<span class="t${size}${white?' white':''}" style="left:${x}px;top:${y-(size===1?1:size)}px">${esc(s)}</span>`}
+function fit(s,n){s=String(s);return s.length<=n?s:s.slice(0,n-3).trimEnd()+'...'}
+function fitMiddle(s,n){s=String(s);if(s.length<=n)return s;let head=Math.floor((n-3)*3/5);return s.slice(0,head)+'...'+s.slice(s.length-(n-3-head))}
+function dateText(){return new Date().toLocaleDateString('en-US',{month:'short',day:'numeric'}).toUpperCase()}
+function duration(ms){let s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60,p=n=>String(n).padStart(2,'0');return h?`${h}:${p(m)}:${p(r)}`:`${p(m)}:${p(r)}`}
+function header(title,timer=false){
+ rect(0,0,W,HEADER_H,'blk');
+ text(9,STATUS_Y,dateText(),1,true);
+ let batt=state.battery+'%',x=W-9-batt.length*6;text(x,STATUS_Y,batt,1,true);
+ if(state.phone){x-=16;out+=`<div style="left:${x}px;top:${STATUS_Y-2}px;width:7px;height:11px;border:1px solid var(--paper);border-radius:2px"></div>`}
+ if(!state.sd){x-=12+5*6;text(x,STATUS_Y,'NO SD',1,true)}
+ if(timer&&state.workoutStart){let t='TIME '+duration(Date.now()-state.workoutStart);text((W-t.length*6)/2,STATUS_Y,t,1,true)}
+ let t=fit(title,Math.floor((W-16)/12));text((W-t.length*12)/2,TITLE_Y,t,2,true);
 }
-function toRoman(n){let map=[[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']],out='';for(let [v,t] of map)while(n>=v){out+=t;n-=v}return out}
-function beginExercise(e,fromRoutine=false){state.active=e;state.sets=e[2]||3;state.reps=e[3]||8;state.weight=e[4]||0;state.finalReps=e[5]||state.reps;state.finalWeight=e[6]??state.weight;state.logField=0;if(!state.workoutStart){state.workoutStart=Date.now();state.timerBucket=0}if(!fromRoutine){state.activeRoutine=[];state.routinePos=-1}state.screen='log'}
-function startRoutine(){let arr=state.routines[state.cat].map(findEx).filter(Boolean);if(!arr.length){state.editing=true;state.routineEditSel=0;state.screen='routineEdit';return}state.activeRoutine=arr;state.routinePos=0;state.workoutDurationMs=0;state.workoutStart=Date.now();state.timerBucket=0;beginExercise(state.activeRoutine[0],true)}
+function footer(s,right=''){rect(0,FOOTER_LINE_Y,W,1,'hl');let room=Math.floor((W-20)/6)-(right?right.length+2:0);text(10,FOOTER_TEXT_Y,fit(s,room));if(right)text(W-10-right.length*6,FOOTER_TEXT_Y,right)}
+function list(count,sel,top,rowH,visible,row){
+ let first=Math.min(Math.max(sel-Math.floor(visible/2),0),Math.max(0,count-visible)),scroll=count>visible,w=ROW_W-(scroll?7:0);
+ for(let r=0,i=first;i<count&&r<visible;r++,i++){let y=top+r*rowH,s=i===sel;if(s)rect(ROW_X,y,w,rowH-3,'blk r4');row(i,y,s)}
+ if(scroll){let trackH=visible*rowH-3,thumbH=Math.max(10,trackH*visible/count),thumbY=top+(trackH-thumbH)*first/Math.max(1,count-visible);rect(ROW_X+ROW_W-2,top,1,trackH,'hl');rect(ROW_X+ROW_W-4,thumbY,5,thumbH,'hl')}
+}
+function listButton(label,sel){let w=label.length*6+32,x=ROW_X+ROW_W-w;rect(x,LIST_BUTTON_Y,w,25,sel?'blk r6':'box r6');text(x+16,LIST_BUTTON_Y+9,label,1,sel)}
+function empty(title,hint,needsCard=false){text(TX,86,title,2);text(TX,114,fit(hint,63));if(needsCard&&!state.sd)text(TX,134,'No SD card: insert one, then Settings > Check for SD card.')}
+function check(x,y,on,white){out+=`<div style="left:${x}px;top:${y}px;width:13px;height:13px;border:1px solid ${white?'var(--paper)':'var(--ink)'}"></div>`;if(on)text(x+2,y+3,'✓',1,white)}
+function wheel(t,r,b,l,c){
+ const cx=208,cy=128;out+=`<div class="circle" style="left:${cx-43}px;top:${cy-43}px;width:86px;height:86px"></div>`;text(cx-c.length*6,cy-7,c,2);
+ [[t,140,62,136],[r,288,128,122],[b,140,196,136],[l,6,128,122]].forEach(([s,x,y,w])=>{let size=s.length*12>w-4?1:2,tw=s.length*6*size;text(Math.max(x+2,x+(w-tw)/2),y-(size===1?4:7),s,size)});
+ rect(cx,74,1,10,'hl');rect(cx,172,1,12,'hl');rect(130,cy,34,1,'hl');rect(252,cy,34,1,'hl');
+}
+function weight(n,w){return w===0&&BODYWEIGHT.has(n)?'BW':`${w} lb`}
+function list_(){return EX[state.cat]}
+function findEx(n){return Object.values(EX).flat().find(e=>e[0]===n)}
+function book(){return books[state.bookIndex]}
+function bookTitle(b){return b.name.replace(/\.txt$/i,'')}
+function isBible(){return /bible|kjv|esv|niv/i.test(book().name)}
+function storageSummary(){return state.sd?'microSD: 27.1 GB free of 29.7 GB':'No SD card: 1.2 MB free in flash'}
+
+// ---- screens ----
+function draw(){
+ out='';const s=state;
+ switch(s.screen){
+ case 'home':{header('INK');const rowH=23,top=51;HOME.forEach((name,i)=>{let y=top+i*rowH,sel=i===s.sel;if(sel)rect(ROW_X,y,ROW_W,rowH-1,'blk r4');out+=`<div class="icon${sel?' white':''}" style="left:${TX}px;top:${y+2}px"><svg viewBox="0 0 20 20">${ICONS[name]}</svg></div>`;text(TX+30,y+4,name,2,sel);if(name==='Notifications'&&s.notifications.length)text(ROW_X+ROW_W-12-String(s.notifications.length).length*6,y+8,s.notifications.length,1,sel)});
+  footer(s.migrated?`Moved ${s.migrated} files into /ink on the SD card`:'Move: joystick   Select: press   Sleep: hold');break}
+ case 'today':{header('TODAY');if(!s.goals.length){empty('No goals yet.','Press to open Sync and add them from your phone.');footer('Press: open Sync   Left: back');break}
+  list(s.goals.length,s.sel,CONTENT_TOP,26,5,(i,y,sel)=>{check(TX,y+5,s.goals[i].d,sel);text(TX+22,y+8,fit(s.goals[i].t,58),1,sel)});
+  listButton('CLEAR COMPLETED',s.sel===s.goals.length);footer('Up/down: move   Press: check   Left: back',`${s.goals.filter(g=>g.d).length}/${s.goals.length} done`);break}
+ case 'readerList':{header('READER');if(!books.length){empty('No books yet.','Copy .txt books to /ink/books, or press to upload by Sync.',true);footer('Press: open Sync   Left: back');break}
+  list(books.length,s.sel,CONTENT_TOP,26,6,(i,y,sel)=>text(TX,y+8,fitMiddle(bookTitle(books[i]),64),1,sel));footer('Up/down: move   Press: open   Left: back',`${books.length} ${books.length===1?'book':'books'}`);break}
+ case 'readerPage':{let b=book();header(bookTitle(b));wrap(b.pages[s.page],TX-6,CONTENT_TOP+8,65,16,s.readerNote?8:10);
+  if(s.readerNote){rect(ROW_X,186,ROW_W,25,'box r4');out+=`<div style="left:${ROW_X+1}px;top:187px;width:${ROW_W-2}px;height:23px;background:var(--paper)"></div>`;text(TX-4,195,fit(s.readerNote,64))}
+  footer('Left/right: page   Down: books   Press: tools',Math.round(s.page/b.pages.length*100)+'%');break}
+ case 'readerTools':header('READER TOOLS');wheel('BOOKMARK','BOOKMARKS',isBible()?'BIBLE LOOKUP':'CHAPTER LOOKUP','BACK','READ');footer('Push a direction to select');break;
+ case 'bookmarks':{let b=book();header('BOOKMARKS');if(!b.bookmarks.length){empty('No bookmarks yet.','Reader Tools > Bookmark saves the current page.');footer('Left: back');break}
+  list(b.bookmarks.length,s.bookmarkSel,CONTENT_TOP,26,6,(i,y,sel)=>{text(TX,y+8,'Bookmark '+(i+1),1,sel);let p=Math.round(b.bookmarks[i]/b.pages.length*100)+'%';text(ROW_X+ROW_W-18-p.length*6,y+8,p,1,sel)});footer('Press: open   Right: delete   Left: back');break}
+ case 'lookup':{let bible=isBible();header(bible?'BIBLE LOOKUP':'CHAPTER LOOKUP');
+  if(bible){[[8,144,'BOOK',fit(BIBLE[s.bibleBook],22),1],[160,82,'CHAPTER',s.bibleChapter,2],[250,82,'VERSE',s.bibleVerse,2],[340,68,'GO','GO',2]].forEach(([x,w,l,v,size],i)=>{let sel=i===s.lookupField;rect(x,72,w,68,sel?'blk r6':'box r6');text(x+8,82,l,1,sel);text(x+(i===3?22:8),size===1?112:106,v,size,sel)});text(TX,154,`Find: ${BIBLE[s.bibleBook]} ${s.bibleChapter}:${s.bibleVerse}`)}
+  else{[[52,150,'CHAPTER',s.bibleChapter],[244,120,'FIND','GO']].forEach(([x,w,l,v],i)=>{let sel=i===s.lookupField;rect(x,72,w,78,sel?'blk r6':'box r6');text(x+12,84,l,1,sel);text(x+12,110,v,3,sel)});text(TX,164,'Looks for a heading such as Chapter '+s.bibleChapter)}
+  if(s.lookupMessage)text(TX,186,fit(s.lookupMessage,64));footer('Left/right: field   Up/down: change   Press: next/go');break}
+ case 'workoutHub':header('WORKOUT',true);wheel('WORKOUT','ADD EXERCISE','HISTORY','EXIT','GYM');footer('Push a direction to select');break;
+ case 'category':header(s.editing?'EDIT ROUTINE':'CHOOSE WORKOUT',true);wheel('PUSH','BACK','LEGS','EXIT',s.editing?'EDIT':'START');footer('Push a direction to select   Left: workout menu');break;
+ case 'exerciseList':{header(s.cat.toUpperCase()+' WORKOUT',true);let all=[null,...list_()];
+  list(all.length,s.exerciseSel,CONTENT_TOP,26,6,(i,y,sel)=>{let e=all[i];if(!e){text(TX,y+8,`START ROUTINE  (${s.routines[s.cat].length} exercises)`,1,sel);return}text(TX,y+8,fit(e[0],30),1,sel);text(206,y+8,'PB '+(e[1]?e[1]+'lb':'--'),1,sel);text(288,y+8,`Last ${e[2]}x${e[3]} ${weight(e[0],e[4])}`,1,sel)});
+  footer('Up/down: move   Press: open   Left: categories');break}
+ case 'routineEdit':{header(`EDIT ${s.cat.toUpperCase()} ROUTINE`,true);
+  list(list_().length,s.routineEditSel,CONTENT_TOP,26,6,(i,y,sel)=>{let e=list_()[i],rank=s.routines[s.cat].indexOf(e[0])+1;out+=`<div style="left:${TX}px;top:${y+4}px;width:15px;height:15px;border:1px solid ${sel?'var(--paper)':'var(--ink)'}"></div>`;if(rank)out+=`<div style="left:${TX+4}px;top:${y+8}px;width:7px;height:7px;background:${sel?'var(--paper)':'var(--ink)'}"></div>`;text(TX+24,y+8,e[0],1,sel);text(330,y+8,rank?'#'+rank:'optional',1,sel)});
+  footer('Press: add/remove (order added = workout order)   Left: back');break}
+ case 'workoutComplete':{header('WORKOUT COMPLETE');let sum=`${s.cat.toUpperCase()}  -  ${s.activeRoutine.length} exercises`;text((W-sum.length*6)/2,66,sum);rect(92,88,232,80,'box r6');text(178,100,'TOTAL TIME');let t=duration(s.workoutDurationMs);text((W-t.length*18)/2,124,t,3);footer('Press or Left: workout menu');break}
+ case 'log':{let e=s.active;header(e[0],true);text(10,50,'PB '+(e[1]?e[1]+'lb':'--'));text(86,50,`LAST ${e[2]}x${e[3]} @ ${weight(e[0],e[4])}`);if(e[5])text(280,50,`FINAL ${e[5]} @ ${weight(e[0],e[6])}`);
+  [['SETS',String(s.sets)],['REPS',String(s.reps)],['WEIGHT',weight(e[0],s.weight)]].forEach(([l,v],i)=>{let x=[8,144,280][i],sel=s.logField===i,size=v.length>5?2:3;rect(x,62,128,62,sel?'blk r6':'box r6');text(x+9,71,l,1,sel);text(x+(128-v.length*6*size)/2,90,v,size,sel)});
+  text(10,132,'LAST SET');[['REPS',String(s.finalReps),8,112],['WEIGHT',weight(e[0],s.finalWeight),128,122]].forEach(([l,v,x,w],j)=>{let sel=s.logField===j+3;rect(x,144,w,62,sel?'blk r6':'box r6');text(x+8,153,l,1,sel);text(x+(w-v.length*12)/2,176,v,2,sel)});
+  rect(262,144,146,62,s.logField===5?'blk r6':'box r6');text(262+46,165,'LOG',3,s.logField===5);footer('Left/right: field   Up/down: change   Press: next/log');break}
+ case 'history':{header('WORKOUT HISTORY',true);if(!s.history.length){empty('No workouts logged yet.','Logged exercises show here, newest first.');footer('Left: back');break}
+  list(s.history.length,s.sel,CONTENT_TOP,32,5,(i,y,sel)=>{let h=s.history[i];text(TX,y+6,h.name,1,sel);text(250,y+6,`${h.sets}x${h.reps} @ ${weight(h.name,h.weight)}`,1,sel);if(h.finalReps)text(250,y+17,`last ${h.finalReps} @ ${weight(h.name,h.finalWeight)}`,1,sel)});footer('Press: repeat exercise   Left: back');break}
+ case 'photoHub':header('PHOTOS');wheel('CAMERA','GALLERY','PHONE SYNC','EXIT','PHOTO');footer('Push a direction to select');break;
+ case 'camera':header('CAMERA');rect(ROW_X,HEADER_H+1,400,168,'photo');footer('Press: photo   Down: gallery   Left: back',s.photoMessage);break;
+ case 'gallery':{header('PHOTO GALLERY');if(!s.photos.length){empty('No photos yet.','Open Camera and press the joystick to take one.',true);footer('Left: back');break}
+  list(s.photos.length,s.photoIndex,CONTENT_TOP,26,6,(i,y,sel)=>{let p=s.photos[i];text(TX,y+8,p.name,1,sel);let tag=s.screensaver===p.name?'screensaver':i===0?'newest':'';text(ROW_X+ROW_W-18-tag.length*6,y+8,tag,1,sel)});
+  footer('Up/down: move   Press: view   Left: back',`${s.photos.length} ${s.photos.length===1?'photo':'photos'}`);break}
+ case 'photoView':{let p=s.photos[s.photoIndex];header(p.name);rect(ROW_X,HEADER_H+1,400,168,'photo '+p.kind);footer(`${s.screensaver===p.name?'Press: remove screen saver':'Press: set screen saver'}   Up/down: photo   Left: back`,`${s.photoIndex+1}/${s.photos.length}`);break}
+ case 'notifications':{header('NOTIFICATIONS');if(!s.notifications.length){empty('Nothing new.','Use Sync to send a note from your phone.');footer('Left: back');break}
+  list(s.notifications.length,s.sel,CONTENT_TOP,26,5,(i,y,sel)=>text(TX,y+8,fit(s.notifications[i],63),1,sel));listButton('CLEAR NOTIFICATIONS',s.sel===s.notifications.length);footer('Up/down: move   Press: clear   Left: back');break}
+ case 'sync':header('SYNC');text(TX,60,'Connect your phone to:');text(TX,76,'INK-A3F219',2);text(TX,102,'Password: inkdevice');text(TX,120,'Then open: http://192.168.4.1');text(TX,146,'Today list, notes, books, photos and the date.');text(TX,164,s.sd?'Files go to /ink on the microSD card.':'No SD card: files go to internal flash.');footer('Press or Left: exit Sync');break;
+ case 'settings':{header('SETTINGS');text(TX,54,storageSummary());if(s.sd)text(ROW_X+ROW_W-10-6*6,54,'20 MHz');let items=['Sleep now','Full refresh',s.sd?'Remount SD card':'Check for SD card','About'];
+  list(items.length,s.settingsSel,70,28,5,(i,y,sel)=>text(TX,y+5,items[i],2,sel));footer('Press: choose   Left: back   Hold anywhere: sleep');break}
+ case 'about':header('ABOUT');text(TX,62,'Ink Handheld v0.7',2);text(TX,92,'XIAO ESP32S3 Sense, 3.7 inch 416x240 e-paper');text(TX,110,'Today, reader, workout, camera, phone sync');text(TX,136,storageSummary());text(TX,154,'Battery 3.91 V');footer('Press or Left: back');break;
+ }
+ return out;
+}
+function wrap(t,x,y,maxChars,lineH,maxLines){let pos=0,line=0;while(pos<t.length&&line<maxLines){let end=Math.min(pos+maxChars,t.length);if(end<t.length){let sp=t.lastIndexOf(' ',end);if(sp>pos+maxChars/2)end=sp}text(x,y+line*lineH,t.slice(pos,end).trim());pos=end;while(t[pos]===' ')pos++;line++}}
+function render(){
+ document.getElementById('batText').textContent=state.battery+'%';
+ if(state.sleeping){out='';if(state.screensaver)rect(ROW_X,36,400,168,'photo');else{text(58,104,'Sleeping',2);text(58,132,'Press joystick to wake')}screen.innerHTML=out;return}
+ screen.innerHTML=draw();
+}
+
+// ---- input: mirrors handleInput() ----
+const wrapIdx=(i,n)=>(i+n)%n;
+function goHome(item){state.screen='home';state.sel=HOME.indexOf(item)}
+function openSync(from){state.syncReturn=from;state.screen='sync'}
+function closeSync(){if(state.syncReturn==='home')goHome('Sync');else{state.screen=state.syncReturn;state.sel=0}}
+function beginExercise(e,fromRoutine=false){Object.assign(state,{active:e,sets:e[2]||3,reps:e[3]||8,weight:e[4]||0,finalReps:e[5]||e[3]||8,finalWeight:e[6]??e[4],logField:0,screen:'log'});if(!state.workoutStart)state.workoutStart=Date.now();if(!fromRoutine){state.activeRoutine=[];state.routinePos=-1}}
+function startRoutine(){let arr=state.routines[state.cat].map(findEx).filter(Boolean);if(!arr.length){state.editing=true;state.routineEditSel=0;state.screen='routineEdit';return}Object.assign(state,{activeRoutine:arr,routinePos:0,workoutStart:Date.now()});beginExercise(arr[0],true)}
 function finishRoutine(){state.workoutDurationMs=state.workoutStart?Date.now()-state.workoutStart:0;state.workoutStart=null;state.routinePos=-1;state.screen='workoutComplete'}
-function saveLog(){let e=state.active;e[2]=state.sets;e[3]=state.reps;e[4]=state.weight;e[5]=state.finalReps;e[6]=state.finalWeight;e[1]=Math.max(e[1],state.weight,state.finalWeight);state.history.unshift({name:e[0],sets:state.sets,reps:state.reps,weight:state.weight,finalReps:state.finalReps,finalWeight:state.finalWeight});state.history=state.history.slice(0,20);if(state.activeRoutine.length&&state.routinePos>=0){state.routinePos++;if(state.routinePos<state.activeRoutine.length){beginExercise(state.activeRoutine[state.routinePos],true)}else finishRoutine()}else{state.screen='exerciseList';state.exerciseSel=1}}
-function bibleJump(){let ref=`${bibleBooks[state.bibleBook]} ${state.bibleChapter}:${state.bibleVerse}`.toLowerCase();let i=currentBook().pages.findIndex(p=>p.toLowerCase().includes(ref)||p.toLowerCase().includes(ref.replace('psalms ','psalm ')));if(i<0){state.lookupMessage='Reference not found in sample text.';return}state.page=i;state.readerNote=`Opened ${bibleBooks[state.bibleBook]} ${state.bibleChapter}:${state.bibleVerse}`;state.screen='readerPage'}
-function chapterJump(){let a=`chapter ${state.bibleChapter}`.toLowerCase(),r=`chapter ${toRoman(state.bibleChapter)}`.toLowerCase(),i=currentBook().pages.findIndex(p=>p.toLowerCase().includes(a)||p.toLowerCase().includes(r));if(i<0){state.lookupMessage='Chapter heading not found.';return}state.page=i;state.readerNote=`Opened Chapter ${state.bibleChapter}`;state.screen='readerPage'}
-function takePhoto(){let n=Math.max(0,...state.photos.map(p=>+(p.name.match(/\d+/)||[0])[0]))+1;state.photos.unshift({name:`IMG_${String(n).padStart(5,'0')}.jpg`,kind:n%2?'alt':''});state.photoIndex=0}
-function move(d){if(state.sleeping)return;
- if(state.screen==='workoutHub'){if(d==='up'){state.editing=false;state.screen='category'}else if(d==='right'){state.editing=true;state.screen='category'}else if(d==='down'){state.screen='history';state.sel=0}else if(d==='left'){state.workoutStart=null;state.activeRoutine=[];state.routinePos=-1;state.screen='home';state.sel=2}render();return}
- if(state.screen==='category'){if(d==='left')state.screen='workoutHub';else{state.cat=d==='up'?'push':d==='right'?'back':'legs';if(state.editing){state.routineEditSel=0;state.screen='routineEdit'}else{state.exerciseSel=0;state.screen='exerciseList'}}render();return}
- if(state.screen==='workoutComplete'){if(d==='left'||d==='down')state.screen='workoutHub';render();return}
- if(state.screen==='readerTools'){if(d==='left')state.screen='readerPage';else if(d==='up'){let b=currentBook(),i=b.bookmarks.indexOf(state.page);if(i>=0){b.bookmarks.splice(i,1);state.readerNote='Bookmark removed'}else{b.bookmarks.push(state.page);state.readerNote='Bookmark saved'}state.screen='readerPage'}else if(d==='right'){state.bookmarkSel=Math.max(0,currentBook().bookmarks.length-1);state.screen='bookmarks'}else if(d==='down'){state.lookupField=0;state.lookupMessage='';state.screen='lookup'}render();return}
- if(state.screen==='photoHub'){if(d==='up')state.screen='camera';else if(d==='right'){state.screen='gallery';state.photoIndex=0}else if(d==='down')state.screen='sync';else if(d==='left'){state.screen='home';state.sel=3}render();return}
- if(state.screen==='camera'){if(d==='left')state.screen='photoHub';else if(d==='down'||d==='right'){state.screen='gallery';state.photoIndex=0}render();return}
- if(state.screen==='gallery'){if(d==='left')state.screen='photoHub';else if(d==='up')state.photoIndex=(state.photoIndex-1+state.photos.length)%state.photos.length;else if(d==='down')state.photoIndex=(state.photoIndex+1)%state.photos.length;render();return}
- if(state.screen==='photoView'){if(d==='left')state.screen='gallery';else if(d==='up')state.photoIndex=(state.photoIndex-1+state.photos.length)%state.photos.length;else if(d==='down'||d==='right')state.photoIndex=(state.photoIndex+1)%state.photos.length;render();return}
- if(state.screen==='exerciseList'){let n=list().length+1;if(d==='up')state.exerciseSel=(state.exerciseSel-1+n)%n;else if(d==='down')state.exerciseSel=(state.exerciseSel+1)%n;else if(d==='left')state.screen='category';render();return}
- if(state.screen==='routineEdit'){let n=list().length;if(d==='up')state.routineEditSel=(state.routineEditSel-1+n)%n;else if(d==='down')state.routineEditSel=(state.routineEditSel+1)%n;else if(d==='left')state.screen='category';render();return}
- if(state.screen==='log'){if(d==='left'){if(state.logField>0)state.logField--;else if(state.activeRoutine.length){state.workoutStart=null;state.activeRoutine=[];state.routinePos=-1;state.screen='workoutHub'}else state.screen='exerciseList'}else if(d==='right')state.logField=Math.min(5,state.logField+1);else if(d==='up'){if(state.logField===0)state.sets=Math.min(12,state.sets+1);if(state.logField===1)state.reps=Math.min(50,state.reps+1);if(state.logField===2)state.weight+=5;if(state.logField===3)state.finalReps=Math.min(50,state.finalReps+1);if(state.logField===4)state.finalWeight+=5}else if(d==='down'){if(state.logField===0)state.sets=Math.max(1,state.sets-1);if(state.logField===1)state.reps=Math.max(1,state.reps-1);if(state.logField===2)state.weight=Math.max(0,state.weight-5);if(state.logField===3)state.finalReps=Math.max(1,state.finalReps-1);if(state.logField===4)state.finalWeight=Math.max(0,state.finalWeight-5)}render();return}
- if(state.screen==='history'){if(d==='left')state.screen='workoutHub';render();return}
- if(state.screen==='today'){let n=state.goals.length+1;if(d==='left'){state.screen='home';state.sel=0}else if(d==='up')state.sel=(state.sel-1+n)%n;else if(d==='down')state.sel=(state.sel+1)%n;render();return}
- if(state.screen==='readerList'){if(d==='left'){state.screen='home';state.sel=1}else if(d==='up')state.sel=(state.sel-1+books.length)%books.length;else if(d==='down')state.sel=(state.sel+1)%books.length;render();return}
- if(state.screen==='readerPage'){if(d==='left')state.page=Math.max(0,state.page-1);else if(d==='right')state.page=Math.min(currentBook().pages.length-1,state.page+1);else if(d==='down'){state.screen='readerList';state.sel=state.bookIndex}state.readerNote='';render();return}
- if(state.screen==='bookmarks'){let b=currentBook();if(d==='left')state.screen='readerTools';else if(b.bookmarks.length&&d==='up')state.bookmarkSel=(state.bookmarkSel-1+b.bookmarks.length)%b.bookmarks.length;else if(b.bookmarks.length&&d==='down')state.bookmarkSel=(state.bookmarkSel+1)%b.bookmarks.length;else if(b.bookmarks.length&&d==='right'){b.bookmarks.splice(state.bookmarkSel,1);state.bookmarkSel=Math.max(0,Math.min(state.bookmarkSel,b.bookmarks.length-1))}render();return}
- if(state.screen==='lookup'){let bible=isBible(),last=bible?3:1;if(d==='left'){if(state.lookupField>0)state.lookupField--;else state.screen='readerTools'}else if(d==='right')state.lookupField=Math.min(last,state.lookupField+1);else if(d==='up'){if(bible&&state.lookupField===0)state.bibleBook=(state.bibleBook+1)%bibleBooks.length;else if((bible&&state.lookupField===1)||(!bible&&state.lookupField===0))state.bibleChapter++;else if(bible&&state.lookupField===2)state.bibleVerse++}else if(d==='down'){if(bible&&state.lookupField===0)state.bibleBook=(state.bibleBook-1+bibleBooks.length)%bibleBooks.length;else if((bible&&state.lookupField===1)||(!bible&&state.lookupField===0))state.bibleChapter=Math.max(1,state.bibleChapter-1);else if(bible&&state.lookupField===2)state.bibleVerse=Math.max(1,state.bibleVerse-1)}render();return}
- if(state.screen==='notifications'){let n=state.notifications.length+1;if(d==='left'){state.screen='home';state.sel=4}else if(d==='up')state.sel=(state.sel-1+n)%n;else if(d==='down')state.sel=(state.sel+1)%n;render();return}
- if(state.screen==='home'){if(d==='up')state.sel=(state.sel-1+home.length)%home.length;else if(d==='down')state.sel=(state.sel+1)%home.length;render();return}
- if(d==='left'){state.screen='home';state.sel=0;render()}}
-function press(){if(state.sleeping){wakeDevice();return}
- if(state.screen==='home'){state.screen=['today','readerList','workoutHub','photoHub','notifications','sync','settings'][state.sel];state.sel=0}
- else if(state.screen==='today'){if(state.sel<state.goals.length)state.goals[state.sel].d=!state.goals[state.sel].d;else{state.goals=state.goals.filter(g=>!g.d);state.sel=Math.min(state.sel,state.goals.length)}}
- else if(state.screen==='exerciseList'){if(state.exerciseSel===0)startRoutine();else beginExercise(list()[state.exerciseSel-1])}
- else if(state.screen==='routineEdit'){let name=list()[state.routineEditSel][0],i=state.routines[state.cat].indexOf(name);if(i>=0)state.routines[state.cat].splice(i,1);else state.routines[state.cat].push(name)}
- else if(state.screen==='workoutComplete')state.screen='workoutHub'
- else if(state.screen==='log'){if(state.logField<5)state.logField++;else saveLog()}
- else if(state.screen==='camera')takePhoto();
- else if(state.screen==='gallery')state.screen='photoView';
- else if(state.screen==='photoView'){let n=state.photos[state.photoIndex].name;state.screensaver=state.screensaver===n?'':n}
- else if(state.screen==='readerList'){state.bookIndex=state.sel;let b=currentBook();state.page=b.bookmarks.length?b.bookmarks[b.bookmarks.length-1]:0;state.readerNote='';state.screen='readerPage'}
- else if(state.screen==='readerPage')state.screen='readerTools';
- else if(state.screen==='bookmarks'&&currentBook().bookmarks.length){state.page=currentBook().bookmarks[state.bookmarkSel];state.readerNote=`Opened Bookmark ${state.bookmarkSel+1}`;state.screen='readerPage'}
- else if(state.screen==='lookup'){let last=isBible()?3:1;if(state.lookupField<last)state.lookupField++;else isBible()?bibleJump():chapterJump()}
- else if(state.screen==='notifications'&&state.sel===state.notifications.length){state.notifications=[];state.sel=0}
- else if(state.screen==='sync'){state.screen='home';state.sel=5}
+function saveLog(){let e=state.active;e[2]=state.sets;e[3]=state.reps;e[4]=state.weight;e[5]=state.finalReps;e[6]=state.finalWeight;e[1]=Math.max(e[1],state.weight,state.finalWeight);state.history.unshift({name:e[0],sets:state.sets,reps:state.reps,weight:state.weight,finalReps:state.finalReps,finalWeight:state.finalWeight});state.history=state.history.slice(0,20);
+ if(state.activeRoutine.length){state.routinePos++;if(state.routinePos<state.activeRoutine.length)beginExercise(state.activeRoutine[state.routinePos],true);else finishRoutine()}else{state.exerciseSel=1;state.screen='exerciseList'}}
+function toRoman(n){let out='';for(const [v,t] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']])while(n>=v){out+=t;n-=v}return out}
+function lookupGo(){let pages=book().pages.map(p=>p.toLowerCase()),i;
+ if(isBible()){let ref=`${BIBLE[state.bibleBook]} ${state.bibleChapter}:${state.bibleVerse}`.toLowerCase();i=pages.findIndex(p=>p.includes(ref)||p.includes(ref.replace('psalms ','psalm ')));if(i<0){state.lookupMessage='Reference not found. Use a Bible text formatted like John 3:16 ...';return}state.readerNote=`${BIBLE[state.bibleBook]} ${state.bibleChapter}:${state.bibleVerse}`}
+ else{i=pages.findIndex(p=>p.includes('chapter '+state.bibleChapter)||p.includes('chapter '+toRoman(state.bibleChapter).toLowerCase()+'.'));if(i<0){state.lookupMessage='Chapter heading not found. Format headings like Chapter 5.';return}state.readerNote='Chapter '+state.bibleChapter}
+ state.page=i;state.lookupMessage='';state.screen='readerPage'}
+function move(d){const s=state;if(s.sleeping)return;s.migrated=0;
+ switch(s.screen){
+ case 'home':if(d==='up')s.sel=wrapIdx(s.sel-1,HOME.length);if(d==='down')s.sel=wrapIdx(s.sel+1,HOME.length);break;
+ case 'today':{let n=s.goals.length+1;if(d==='left')goHome('Today');else if(s.goals.length&&d==='up')s.sel=wrapIdx(s.sel-1,n);else if(s.goals.length&&d==='down')s.sel=wrapIdx(s.sel+1,n);break}
+ case 'readerList':if(d==='left')goHome('Reader');else if(books.length&&d==='up')s.sel=wrapIdx(s.sel-1,books.length);else if(books.length&&d==='down')s.sel=wrapIdx(s.sel+1,books.length);break;
+ case 'readerPage':s.readerNote='';if(d==='left'){if(s.page>0)s.page--;else{s.screen='readerList';s.sel=s.bookIndex}}else if(d==='right')s.page=Math.min(book().pages.length-1,s.page+1);else if(d==='down'){s.screen='readerList';s.sel=s.bookIndex}break;
+ case 'readerTools':if(d==='left')s.screen='readerPage';else if(d==='up'){let b=book(),i=b.bookmarks.indexOf(s.page);if(i>=0){b.bookmarks.splice(i,1);s.readerNote='Bookmark removed'}else{b.bookmarks.push(s.page);s.readerNote='Bookmark saved'}s.screen='readerPage'}else if(d==='right'){s.bookmarkSel=Math.max(0,book().bookmarks.length-1);s.screen='bookmarks'}else if(d==='down'){s.lookupField=0;s.lookupMessage='';s.screen='lookup'}break;
+ case 'bookmarks':{let b=book(),n=b.bookmarks.length;if(d==='left')s.screen='readerTools';else if(n&&d==='up')s.bookmarkSel=wrapIdx(s.bookmarkSel-1,n);else if(n&&d==='down')s.bookmarkSel=wrapIdx(s.bookmarkSel+1,n);else if(n&&d==='right'){b.bookmarks.splice(s.bookmarkSel,1);s.bookmarkSel=Math.max(0,Math.min(s.bookmarkSel,b.bookmarks.length-1))}break}
+ case 'lookup':{let bible=isBible(),last=bible?3:1,f=s.lookupField;if(d==='left'){if(f>0)s.lookupField--;else s.screen='readerTools'}else if(d==='right')s.lookupField=Math.min(last,f+1);
+  else if(d==='up'||d==='down'){let k=d==='up'?1:-1;if(bible){if(f===0)s.bibleBook=wrapIdx(s.bibleBook+k,BIBLE.length);else if(f===1)s.bibleChapter=Math.max(1,Math.min(150,s.bibleChapter+k));else if(f===2)s.bibleVerse=Math.max(1,Math.min(176,s.bibleVerse+k))}else if(f===0)s.bibleChapter=Math.max(1,Math.min(999,s.bibleChapter+k))}break}
+ case 'workoutHub':if(d==='up'){s.editing=false;s.screen='category'}else if(d==='right'){s.editing=true;s.screen='category'}else if(d==='down'){s.sel=0;s.screen='history'}else if(d==='left'){s.workoutStart=null;goHome('Workout')}break;
+ case 'category':if(d==='left')s.screen='workoutHub';else{s.cat=d==='up'?'push':d==='right'?'back':'legs';if(s.editing){s.routineEditSel=0;s.screen='routineEdit'}else{s.exerciseSel=0;s.screen='exerciseList'}}break;
+ case 'exerciseList':{let n=list_().length+1;if(d==='up')s.exerciseSel=wrapIdx(s.exerciseSel-1,n);else if(d==='down')s.exerciseSel=wrapIdx(s.exerciseSel+1,n);else if(d==='left')s.screen='category';break}
+ case 'routineEdit':{let n=list_().length;if(d==='up')s.routineEditSel=wrapIdx(s.routineEditSel-1,n);else if(d==='down')s.routineEditSel=wrapIdx(s.routineEditSel+1,n);else if(d==='left')s.screen='category';break}
+ case 'workoutComplete':if(d==='left'||d==='down')s.screen='workoutHub';break;
+ case 'log':{let up=d==='up'?1:-1;if(d==='left'){if(s.logField>0)s.logField--;else if(s.activeRoutine.length){s.workoutStart=null;s.activeRoutine=[];s.screen='workoutHub'}else{s.exerciseSel=1;s.screen='exerciseList'}}else if(d==='right')s.logField=Math.min(5,s.logField+1);
+  else{const f=s.logField;if(f===0)s.sets=Math.max(1,Math.min(12,s.sets+up));if(f===1)s.reps=Math.max(1,Math.min(50,s.reps+up));if(f===2)s.weight=Math.max(0,s.weight+5*up);if(f===3)s.finalReps=Math.max(1,Math.min(50,s.finalReps+up));if(f===4)s.finalWeight=Math.max(0,s.finalWeight+5*up)}break}
+ case 'history':{let n=s.history.length;if(d==='left')s.screen='workoutHub';else if(n&&d==='up')s.sel=wrapIdx(s.sel-1,n);else if(n&&d==='down')s.sel=wrapIdx(s.sel+1,n);break}
+ case 'photoHub':if(d==='up'){s.photoMessage='';s.screen='camera'}else if(d==='right'){s.photoIndex=0;s.screen='gallery'}else if(d==='down')openSync('photoHub');else if(d==='left')goHome('Photos');break;
+ case 'camera':if(d==='left')s.screen='photoHub';else if(d==='down'||d==='right'){s.photoIndex=0;s.screen='gallery'}break;
+ case 'gallery':{let n=s.photos.length;if(d==='left')s.screen='photoHub';else if(n&&d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else if(n&&d==='down')s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
+ case 'photoView':{let n=s.photos.length;if(d==='left')s.screen='gallery';else if(d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
+ case 'notifications':{let n=s.notifications.length+1;if(d==='left')goHome('Notifications');else if(n>1&&d==='up')s.sel=wrapIdx(s.sel-1,n);else if(n>1&&d==='down')s.sel=wrapIdx(s.sel+1,n);break}
+ case 'sync':if(d==='left')closeSync();break;
+ case 'settings':if(d==='left')goHome('Settings');else if(d==='up')s.settingsSel=wrapIdx(s.settingsSel-1,4);else if(d==='down')s.settingsSel=wrapIdx(s.settingsSel+1,4);break;
+ case 'about':if(d==='left'){s.screen='settings';s.settingsSel=3}break;
+ }
  render()}
-function sleepDevice(){state.sleeping=true;render()}function wakeDevice(){state.sleeping=false;state.screen='home';render()}
-addEventListener('keydown',e=>{if(e.key==='ArrowUp')move('up');if(e.key==='ArrowDown')move('down');if(e.key==='ArrowLeft')move('left');if(e.key==='ArrowRight')move('right');if(e.key==='Enter')press()});
+function press(){const s=state;if(s.sleeping){wakeDevice();return}s.migrated=0;
+ switch(s.screen){
+ case 'home':{const to={Today:'today',Reader:'readerList',Workout:'workoutHub',Photos:'photoHub',Notifications:'notifications',Settings:'settings'}[HOME[s.sel]];if(HOME[s.sel]==='Sync')openSync('home');else{s.screen=to;s.sel=0;s.settingsSel=0}break}
+ case 'today':if(!s.goals.length)openSync('today');else if(s.sel<s.goals.length)s.goals[s.sel].d=!s.goals[s.sel].d;else{s.goals=s.goals.filter(g=>!g.d);s.sel=Math.min(s.sel,s.goals.length)}break;
+ case 'readerList':if(!books.length)openSync('readerList');else{s.bookIndex=s.sel;let b=book();s.page=b.bookmarks.length?b.bookmarks[b.bookmarks.length-1]:0;s.readerNote='';s.screen='readerPage'}break;
+ case 'readerPage':s.screen='readerTools';break;
+ case 'bookmarks':if(book().bookmarks.length){s.page=book().bookmarks[s.bookmarkSel];s.screen='readerPage'}break;
+ case 'lookup':{let last=isBible()?3:1;if(s.lookupField<last)s.lookupField++;else lookupGo();break}
+ case 'exerciseList':if(s.exerciseSel===0)startRoutine();else beginExercise(list_()[s.exerciseSel-1]);break;
+ case 'routineEdit':{let name=list_()[s.routineEditSel][0],r=s.routines[s.cat],i=r.indexOf(name);if(i>=0)r.splice(i,1);else r.push(name);break}
+ case 'workoutComplete':s.screen='workoutHub';break;
+ case 'log':if(s.logField<5)s.logField++;else saveLog();break;
+ case 'history':if(s.history.length)beginExercise(findEx(s.history[s.sel].name));break;
+ case 'camera':{let n=Math.max(0,...s.photos.map(p=>+(p.name.match(/\d+/)||[0])[0]))+1,name=`IMG_${String(n).padStart(5,'0')}.jpg`;if(!s.sd&&s.photos.length>=6){s.photoMessage='Not saved: storage full';break}s.photos.unshift({name,kind:n%2?'alt':''});s.photoIndex=0;s.photoMessage='Saved '+name;break}
+ case 'gallery':if(s.photos.length)s.screen='photoView';break;
+ case 'photoView':{let n=s.photos[s.photoIndex].name;s.screensaver=s.screensaver===n?'':n;break}
+ case 'notifications':if(s.sel===s.notifications.length&&s.notifications.length){s.notifications=[];s.sel=0}break;
+ case 'sync':closeSync();break;
+ case 'settings':if(s.settingsSel===0){sleepDevice();return}if(s.settingsSel===3)s.screen='about';break;
+ case 'about':s.screen='settings';s.settingsSel=3;break;
+ }
+ render()}
+function sleepDevice(){state.sleeping=true;render()}
+function wakeDevice(){state.sleeping=false;state.screen='home';state.sel=0;render()}
+function emptyAll(){Object.assign(state,{goals:[],notifications:[],photos:[],history:[],screensaver:''});books=[];state.screen='home';state.sel=0;render()}
+addEventListener('keydown',e=>{const k={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right'}[e.key];if(k){e.preventDefault();move(k)}if(e.key==='Enter'){e.preventDefault();press()}});
 setInterval(()=>{if(state.workoutStart&&!state.sleeping){let b=Math.floor((Date.now()-state.workoutStart)/15000);if(b!==state.timerBucket){state.timerBucket=b;render()}}},1000);
 render();
+// A key list in the URL replays inputs, for example #D,D,P opens Workout (U D L R P S=sleep).
+for(const k of decodeURIComponent(location.hash.slice(1)).split(',').filter(Boolean)){if(k==='P')press();else if(k==='S')sleepDevice();else move({U:'up',D:'down',L:'left',R:'right'}[k])}
 </script>
 </body>
 </html>

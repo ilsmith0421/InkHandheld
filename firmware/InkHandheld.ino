@@ -1,6 +1,6 @@
 /*
   InkHandheld.ino
-  Ink Handheld v0.6 firmware for a Seeed Studio XIAO ESP32S3 Sense + 3.7" e-paper + analog joystick.
+  Ink Handheld v0.7 firmware for a Seeed Studio XIAO ESP32S3 Sense + 3.7" e-paper + analog joystick.
 
   ASSUMPTIONS
   -----------
@@ -39,6 +39,7 @@
 #include <SD.h>
 #include <FS.h>
 #include <GxEPD2_BW.h>
+#include <Adafruit_GFX.h>
 #include "esp_camera.h"
 #include "img_converters.h"
 #include "esp_sleep.h"
@@ -100,6 +101,32 @@ static const int CAM_PCLK  = 13;
 GxEPD2_BW<GxEPD2_370_GDEY037T03, GxEPD2_370_GDEY037T03::HEIGHT> display(
   GxEPD2_370_GDEY037T03(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY)
 );
+
+#define INK_VERSION "v0.7"
+
+// Screen layout, shared by every screen.
+static const int UI_W = 416;
+static const int UI_H = 240;
+static const int HEADER_H = 44;        // black status + title bar
+static const int STATUS_Y = 11;        // date, battery, storage flag, timer
+static const int TITLE_Y = 27;         // size-2 screen title
+static const int CONTENT_TOP = 48;     // first list row
+static const int LIST_BOTTOM = 212;
+static const int LIST_BUTTON_Y = 184;  // CLEAR ... button under a five-row list
+static const int FOOTER_LINE_Y = 215;
+static const int FOOTER_TEXT_Y = 224;
+static const int ROW_X = 8;            // selection boxes span ROW_X .. ROW_X + ROW_W
+static const int ROW_W = 400;
+static const int TEXT_MARGIN_X = 18;   // left edge of body text
+
+// Every screen is drawn into this RAM frame first. render() compares it with the frame on
+// the panel and refreshes only the rows that changed, or nothing when nothing did.
+GFXcanvas1 ui(UI_W, UI_H);
+uint8_t shownFrame[(UI_W + 7) / 8 * UI_H];
+bool shownFrameValid = false;
+static const int FULL_REFRESH_EVERY = 30;        // partial updates between ghost-clearing full refreshes
+static const int CAMERA_FULL_REFRESH_EVERY = 10; // the live preview ghosts sooner
+typedef void (*RowDrawer)(int index, int y, bool selected);
 
 // -----------------------------------------------------------------------------
 // STORAGE
@@ -178,16 +205,9 @@ Screen currentScreen = SCREEN_HOME;
 int selectedIndex = 0;
 int fullRefreshCountdown = 0;
 
-const char* homeItems[] = {
-  "Today",
-  "Reader",
-  "Workout",
-  "Photos",
-  "Notifications",
-  "Sync",
-  "Settings"
-};
-const int HOME_COUNT = sizeof(homeItems) / sizeof(homeItems[0]);
+enum HomeItem { HOME_TODAY, HOME_READER, HOME_WORKOUT, HOME_PHOTOS, HOME_NOTIFICATIONS, HOME_SYNC, HOME_SETTINGS, HOME_COUNT };
+const char* const homeItems[HOME_COUNT] = {"Today", "Reader", "Workout", "Photos", "Notifications", "Sync", "Settings"};
+Screen syncReturnScreen = SCREEN_HOME;  // where Sync goes back to
 
 struct Goal {
   String text;
@@ -204,7 +224,6 @@ int batteryPercent = 100;
 float batteryVoltage = 4.20f;
 unsigned long lastBatteryReadAt = 0;
 bool phoneConnected = false;
-bool lastPhoneConnected = false;
 unsigned long lastPhoneCheckAt = 0;
 int timezoneOffsetMinutes = 0; // JavaScript Date.getTimezoneOffset(): UTC - local
 
@@ -220,6 +239,8 @@ uint32_t previousOffsets[32];
 int previousOffsetCount = 0;
 String readerPageText;
 bool readerHasNextPage = false;
+uint32_t readerBookSize = 0;
+bool currentBookIsBible = false;  // checked once when the book opens
 
 // Multiple bookmarks are stored per book. The newest bookmark is the default
 // opening position the next time that book is opened.
@@ -259,6 +280,7 @@ static const int PHOTO_BW_H = 168;
 static const int PHOTO_BW_BYTES = (PHOTO_BW_W * PHOTO_BW_H + 7) / 8;
 uint8_t photoBW[PHOTO_BW_BYTES];
 bool photoBWValid = false;
+String photoMessage;              // camera footer: last save result
 
 enum WorkoutCategory { CAT_PUSH, CAT_BACK, CAT_LEGS };
 
@@ -335,8 +357,6 @@ HistoryEntry workoutHistory[20];
 int workoutHistoryCount = 0;
 
 // Workout UI state.
-int workoutWheelChoice = 0;       // 0 up, 1 right, 2 down, 3 left
-int categoryWheelChoice = 0;      // same layout: Push, Back, Legs, Exit
 WorkoutCategory activeCategory = CAT_PUSH;
 bool editingRoutine = false;
 bool routineActive = false;
@@ -401,6 +421,7 @@ void initializeDefaultRoutineOrder();
 void toggleRoutineExercise(int exerciseIndex);
 void stopWorkoutTimer();
 String workoutTimerText();
+String durationText(uint32_t totalSeconds);
 void beginExercise(int exerciseIndex, bool fromRoutine = false);
 void startRoutine(WorkoutCategory category);
 void finishRoutine();
@@ -444,6 +465,14 @@ String jsonEscape(const String& s);
 String readTextFile(const String& path, size_t maxBytes = 8192);
 bool writeTextFile(const String& path, const String& contents);
 void setupWebServer();
+void goHome(HomeItem item);
+void openSync(Screen returnTo);
+void closeSync();
+uint64_t storageFreeBytes();
+String fitText(const String& text, int maxChars);
+void drawFooter(const char* text, const String& right = "");
+void drawEmptyState(const char* title, const char* hint, bool needsCard = false);
+void drawList(int count, int selected, int top, int rowH, int visible, RowDrawer drawRow);
 
 // -----------------------------------------------------------------------------
 // SIMPLE PHONE SYNC PAGE HOSTED BY THE ESP32
@@ -604,9 +633,7 @@ void loop() {
     dnsServer.processNextRequest();
     syncServer.handleClient();
     if (syncExitRequested) {
-      stopSyncMode();
-      currentScreen = SCREEN_HOME;
-      selectedIndex = 0;
+      closeSync();
       render(false);
     }
     if (statusRefreshRequested) {
@@ -720,7 +747,29 @@ InputEvent readJoystickEvent() {
 // -----------------------------------------------------------------------------
 // INPUT ROUTING
 // -----------------------------------------------------------------------------
+void goHome(HomeItem item) {
+  currentScreen = SCREEN_HOME;
+  selectedIndex = item;
+}
+
+// Sync can be opened from Home or from an empty screen; leaving it returns there.
+void openSync(Screen returnTo) {
+  syncReturnScreen = returnTo;
+  currentScreen = SCREEN_SYNC;
+  startSyncMode();
+}
+
+void closeSync() {
+  stopSyncMode();
+  if (syncReturnScreen == SCREEN_HOME) goHome(HOME_SYNC);
+  else {
+    currentScreen = syncReturnScreen;
+    selectedIndex = 0;
+  }
+}
+
 void handleInput(InputEvent ev) {
+  migratedFileCount = 0;  // the one-time "Moved N files" footer goes away on first input
   if (ev == INPUT_LONG_PRESS) {
     stopCamera();
     enterDeepSleep();
@@ -733,13 +782,13 @@ void handleInput(InputEvent ev) {
       if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % HOME_COUNT;
       if (ev == INPUT_SELECT) {
         switch (selectedIndex) {
-          case 0: currentScreen = SCREEN_GOALS; selectedIndex = 0; break;
-          case 1: scanBooks(); currentScreen = SCREEN_READER_LIST; selectedIndex = 0; break;
-          case 2: currentScreen = SCREEN_WORKOUT_HUB; workoutWheelChoice = 0; break;
-          case 3: currentScreen = SCREEN_PHOTO_HUB; break;
-          case 4: loadNotifications(); currentScreen = SCREEN_NOTIFICATIONS; selectedIndex = 0; break;
-          case 5: currentScreen = SCREEN_SYNC; selectedIndex = 0; startSyncMode(); break;
-          case 6: currentScreen = SCREEN_SETTINGS; selectedIndex = 0; break;
+          case HOME_TODAY: currentScreen = SCREEN_GOALS; selectedIndex = 0; break;
+          case HOME_READER: scanBooks(); currentScreen = SCREEN_READER_LIST; selectedIndex = 0; break;
+          case HOME_WORKOUT: currentScreen = SCREEN_WORKOUT_HUB; break;
+          case HOME_PHOTOS: currentScreen = SCREEN_PHOTO_HUB; break;
+          case HOME_NOTIFICATIONS: loadNotifications(); currentScreen = SCREEN_NOTIFICATIONS; selectedIndex = 0; break;
+          case HOME_SYNC: openSync(SCREEN_HOME); break;
+          case HOME_SETTINGS: currentScreen = SCREEN_SETTINGS; selectedIndex = 0; break;
         }
       }
       render(false);
@@ -747,8 +796,8 @@ void handleInput(InputEvent ev) {
 
     case SCREEN_GOALS: {
       int total = goalCount + 1; // final item is CLEAR COMPLETED
-      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 0; }
-      else if (goalCount == 0 && ev == INPUT_SELECT && selectedIndex == 0) { currentScreen = SCREEN_SYNC; startSyncMode(); }
+      if (ev == INPUT_LEFT) goHome(HOME_TODAY);
+      else if (goalCount == 0 && ev == INPUT_SELECT) openSync(SCREEN_GOALS);
       else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + total) % total;
       else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % total;
       else if (ev == INPUT_SELECT) {
@@ -765,8 +814,8 @@ void handleInput(InputEvent ev) {
     }
 
     case SCREEN_READER_LIST:
-      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 1; }
-      else if (bookCount == 0 && ev == INPUT_SELECT) { currentScreen = SCREEN_SYNC; startSyncMode(); }
+      if (ev == INPUT_LEFT) goHome(HOME_READER);
+      else if (bookCount == 0 && ev == INPUT_SELECT) openSync(SCREEN_READER_LIST);
       else if (ev == INPUT_UP && bookCount) selectedIndex = (selectedIndex - 1 + bookCount) % bookCount;
       else if (ev == INPUT_DOWN && bookCount) selectedIndex = (selectedIndex + 1) % bookCount;
       else if (ev == INPUT_SELECT && bookCount) openBook(selectedIndex);
@@ -775,9 +824,13 @@ void handleInput(InputEvent ev) {
 
     case SCREEN_READER_PAGE:
       if (ev == INPUT_LEFT) {
+        // Left turns back a page; with no earlier page to go to it leaves the book.
         if (previousOffsetCount > 0) {
           readerOffset = previousOffsets[--previousOffsetCount];
           loadReaderPage(readerOffset, false);
+        } else {
+          currentScreen = SCREEN_READER_LIST;
+          selectedIndex = currentBook < 0 ? 0 : currentBook;
         }
       } else if (ev == INPUT_RIGHT && readerHasNextPage) {
         loadReaderPage(readerOffset, true);
@@ -831,7 +884,7 @@ void handleInput(InputEvent ev) {
       break;
 
     case SCREEN_BIBLE_LOOKUP: {
-      bool bible = isCurrentBookBible();
+      bool bible = currentBookIsBible;
       int lastField = bible ? 3 : 1;
       if (ev == INPUT_LEFT) {
         if (bibleLookupField > 0) bibleLookupField--;
@@ -871,8 +924,7 @@ void handleInput(InputEvent ev) {
         currentScreen = SCREEN_WORKOUT_HISTORY;
       } else if (ev == INPUT_LEFT) {
         stopWorkoutTimer();
-        currentScreen = SCREEN_HOME;
-        selectedIndex = 2;
+        goHome(HOME_WORKOUT);
       }
       render(false);
       break;
@@ -987,6 +1039,8 @@ void handleInput(InputEvent ev) {
       if (ev == INPUT_UP) {
         if (initCamera()) {
           currentScreen = SCREEN_CAMERA;
+          photoMessage = "";
+          fullRefreshCountdown = min(fullRefreshCountdown, CAMERA_FULL_REFRESH_EVERY);
           lastCameraPreviewAt = 0;
           renderCameraPreview();
           return;
@@ -996,11 +1050,9 @@ void handleInput(InputEvent ev) {
         photoIndex = 0;
         currentScreen = SCREEN_GALLERY;
       } else if (ev == INPUT_DOWN) {
-        currentScreen = SCREEN_SYNC;
-        startSyncMode();
+        openSync(SCREEN_PHOTO_HUB);
       } else if (ev == INPUT_LEFT) {
-        currentScreen = SCREEN_HOME;
-        selectedIndex = 3;
+        goHome(HOME_PHOTOS);
       }
       render(false);
       break;
@@ -1050,7 +1102,7 @@ void handleInput(InputEvent ev) {
 
     case SCREEN_NOTIFICATIONS: {
       int total = notificationCount + 1; // final item is CLEAR NOTIFICATIONS
-      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 4; }
+      if (ev == INPUT_LEFT) goHome(HOME_NOTIFICATIONS);
       else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + total) % total;
       else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % total;
       else if (ev == INPUT_SELECT && selectedIndex == notificationCount) {
@@ -1063,15 +1115,13 @@ void handleInput(InputEvent ev) {
 
     case SCREEN_SYNC:
       if (ev == INPUT_LEFT || ev == INPUT_SELECT) {
-        stopSyncMode();
-        currentScreen = SCREEN_HOME;
-        selectedIndex = 5;
+        closeSync();
         render(false);
       }
       break;
 
     case SCREEN_SETTINGS:
-      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 6; }
+      if (ev == INPUT_LEFT) goHome(HOME_SETTINGS);
       else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + 4) % 4;
       else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % 4;
       else if (ev == INPUT_SELECT) {
@@ -1140,7 +1190,6 @@ void updateBattery(bool force) {
 void updatePhoneConnected(bool force) {
   if (!force && millis() - lastPhoneCheckAt < 1000UL) return;
   phoneConnected = syncModeActive && WiFi.softAPgetStationNum() > 0;
-  lastPhoneConnected = phoneConnected;
   lastPhoneCheckAt = millis();
 }
 
@@ -1161,144 +1210,229 @@ String currentDateText() {
   return out;
 }
 
+// Shortens text to maxChars, ending in "..." when it had to cut.
+String fitText(const String& text, int maxChars) {
+  if ((int)text.length() <= maxChars) return text;
+  if (maxChars <= 3) return text.substring(0, max(0, maxChars));
+  String out = text.substring(0, maxChars - 3);
+  out.trim();
+  return out + "...";
+}
+
+// Like fitText, but keeps both ends ("A very long ti...the screen") so similar names in a
+// list stay tell-apart.
+String fitMiddle(const String& text, int maxChars) {
+  if ((int)text.length() <= maxChars || maxChars < 9) return fitText(text, maxChars);
+  int head = (maxChars - 3) * 3 / 5;
+  int tail = maxChars - 3 - head;
+  return text.substring(0, head) + "..." + text.substring(text.length() - tail);
+}
+
+// A book's display name: the file name without .txt.
+String bookTitle(int index) {
+  if (index < 0 || index >= bookCount) return "BOOK";
+  String name = bookNames[index];
+  String lower = name;
+  lower.toLowerCase();
+  if (lower.endsWith(".txt")) name = name.substring(0, name.length() - 4);
+  return name;
+}
+
 void drawHeader(const char* title) {
-  display.fillRect(0, 0, display.width(), 44, GxEPD_BLACK);
-  display.setTextColor(GxEPD_WHITE);
+  ui.fillRect(0, 0, UI_W, HEADER_H, GxEPD_BLACK);
+  ui.setTextColor(GxEPD_WHITE);
 
-  // Top left: date.
-  display.setTextSize(1);
-  display.setCursor(9, 11);
-  display.print(currentDateText());
+  // Status row: date left; storage warning, phone icon and battery right.
+  ui.setTextSize(1);
+  ui.setCursor(TEXT_MARGIN_X - 9, STATUS_Y);
+  ui.print(currentDateText());
 
-  // Top right: optional phone icon, then battery percentage.
   String batt = String(batteryPercent) + "%";
-  int battX = display.width() - 9 - batt.length() * 6;
-  display.setCursor(battX, 11);
-  display.print(batt);
-  int leftOfBattery = battX;
+  int x = UI_W - 9 - batt.length() * 6;
+  ui.setCursor(x, STATUS_Y);
+  ui.print(batt);
   if (phoneConnected) {
-    int px = battX - 18;
-    leftOfBattery = px;
-    display.drawRoundRect(px, 2, 9, 13, 2, GxEPD_WHITE);
-    display.drawPixel(px + 4, 12, GxEPD_WHITE);
+    x -= 16;
+    ui.drawRoundRect(x, STATUS_Y - 2, 7, 11, 2, GxEPD_WHITE);
+    ui.drawPixel(x + 3, STATUS_Y + 6, GxEPD_WHITE);
   }
-  // Storage warning: no card (running from the small flash fallback) or a failed write.
   const char* storageFlag = !sdMounted ? "NO SD" : (storageFault ? "SD ERROR" : "");
   if (storageFlag[0]) {
-    display.setCursor(leftOfBattery - 12 - (int)strlen(storageFlag) * 6, 11);
-    display.print(storageFlag);
+    x -= 12 + (int)strlen(storageFlag) * 6;
+    ui.setCursor(x, STATUS_Y);
+    ui.print(storageFlag);
   }
 
-  // Screen title centered on the lower row of the header.
-  display.setTextSize(2);
-  int titleW = strlen(title) * 12;
-  display.setCursor(max(8, (display.width() - titleW) / 2), 27);
-  display.print(title);
+  // Screen title centered on the lower row, cut with "..." when too long.
+  String t = fitText(title, (UI_W - 16) / 12);
+  ui.setTextSize(2);
+  ui.setCursor((UI_W - (int)t.length() * 12) / 2, TITLE_Y);
+  ui.print(t);
 
-  display.setTextColor(GxEPD_BLACK);
-  display.setTextSize(1);
+  ui.setTextColor(GxEPD_BLACK);
+  ui.setTextSize(1);
 }
 
 void drawHomeIcon(int item, int x, int y, uint16_t color) {
-  if (item == 0) { // calendar
-    display.drawRect(x, y, 16, 15, color);
-    display.drawFastHLine(x, y + 4, 16, color);
-    display.drawFastVLine(x + 4, y - 2, 5, color);
-    display.drawFastVLine(x + 12, y - 2, 5, color);
-  } else if (item == 1) { // book
-    display.drawRect(x, y, 15, 15, color);
-    display.drawFastVLine(x + 7, y + 1, 13, color);
-    display.drawLine(x + 2, y + 3, x + 6, y + 4, color);
-    display.drawLine(x + 9, y + 4, x + 13, y + 3, color);
-  } else if (item == 2) { // dumbbell
-    display.drawFastHLine(x + 3, y + 7, 12, color);
-    display.drawRect(x, y + 3, 3, 9, color);
-    display.drawRect(x + 15, y + 3, 3, 9, color);
-    display.drawFastVLine(x + 4, y + 5, 5, color);
-    display.drawFastVLine(x + 14, y + 5, 5, color);
-  } else if (item == 3) { // camera
-    display.drawRoundRect(x, y + 2, 18, 13, 2, color);
-    display.drawRect(x + 4, y, 6, 3, color);
-    display.drawCircle(x + 10, y + 8, 3, color);
+  if (item == HOME_TODAY) {  // calendar
+    ui.drawRect(x, y + 1, 16, 15, color);
+    ui.drawFastHLine(x, y + 5, 16, color);
+    ui.drawFastVLine(x + 4, y - 1, 5, color);
+    ui.drawFastVLine(x + 11, y - 1, 5, color);
+  } else if (item == HOME_READER) {  // open book
+    ui.drawRect(x, y + 1, 16, 14, color);
+    ui.drawFastVLine(x + 8, y + 2, 12, color);
+    ui.drawLine(x + 2, y + 4, x + 6, y + 5, color);
+    ui.drawLine(x + 10, y + 5, x + 14, y + 4, color);
+  } else if (item == HOME_WORKOUT) {  // dumbbell
+    ui.drawFastHLine(x + 3, y + 8, 11, color);
+    ui.drawRect(x, y + 4, 3, 9, color);
+    ui.drawRect(x + 14, y + 4, 3, 9, color);
+    ui.drawFastVLine(x + 4, y + 6, 5, color);
+    ui.drawFastVLine(x + 12, y + 6, 5, color);
+  } else if (item == HOME_PHOTOS) {  // camera
+    ui.drawRoundRect(x, y + 3, 17, 13, 2, color);
+    ui.drawRect(x + 4, y + 1, 6, 3, color);
+    ui.drawCircle(x + 8, y + 9, 3, color);
+  } else if (item == HOME_NOTIFICATIONS) {  // bell
+    ui.drawLine(x + 4, y + 12, x + 4, y + 6, color);
+    ui.drawLine(x + 12, y + 12, x + 12, y + 6, color);
+    ui.drawCircle(x + 8, y + 6, 4, color);
+    ui.fillRect(x + 5, y + 6, 7, 6, color == GxEPD_BLACK ? GxEPD_WHITE : GxEPD_BLACK);
+    ui.drawFastHLine(x + 2, y + 12, 13, color);
+    ui.drawFastHLine(x + 7, y + 14, 3, color);
+  } else if (item == HOME_SYNC) {  // phone with signal arcs
+    ui.drawRoundRect(x + 1, y + 2, 8, 13, 2, color);
+    ui.drawPixel(x + 5, y + 12, color);
+    ui.drawLine(x + 12, y + 5, x + 13, y + 8, color);
+    ui.drawLine(x + 13, y + 8, x + 12, y + 11, color);
+    ui.drawLine(x + 15, y + 3, x + 16, y + 8, color);
+    ui.drawLine(x + 16, y + 8, x + 15, y + 13, color);
+  } else if (item == HOME_SETTINGS) {  // gear
+    ui.drawCircle(x + 8, y + 8, 5, color);
+    ui.drawCircle(x + 8, y + 8, 2, color);
+    for (int a = 0; a < 8; a++) {
+      float r = a * PI / 4;
+      ui.drawLine(x + 8 + (int)round(cos(r) * 5), y + 8 + (int)round(sin(r) * 5),
+                  x + 8 + (int)round(cos(r) * 7), y + 8 + (int)round(sin(r) * 7), color);
+    }
   }
 }
 
 void drawHomeMenu() {
-  // All seven items fit between the header and footer without scrolling.
-  // The selection background now surrounds the entire 16 px menu font.
-  const int rowH = 23;
-  const int startY = 49;
-  const int visible = 7;
-  int first = 0;
-  if (selectedIndex >= visible) first = selectedIndex - visible + 1;
-
-  for (int row = 0, i = first; i < HOME_COUNT && row < visible; i++, row++) {
-    int y = startY + row * rowH;
+  // Every item fits between the header and footer; rows share the space evenly.
+  const int rowH = min(23, (FOOTER_LINE_Y - CONTENT_TOP) / HOME_COUNT);
+  const int top = CONTENT_TOP + (FOOTER_LINE_Y - CONTENT_TOP - rowH * HOME_COUNT) / 2;
+  for (int i = 0; i < HOME_COUNT; i++) {
+    int y = top + i * rowH;
     bool selected = i == selectedIndex;
-
-    if (selected) {
-      display.fillRoundRect(9, y + 1, display.width() - 18, 21, 4, GxEPD_BLACK);
-      display.setTextColor(GxEPD_WHITE);
-    } else {
-      display.setTextColor(GxEPD_BLACK);
-    }
-
-    uint16_t iconColor = selected ? GxEPD_WHITE : GxEPD_BLACK;
-    int textX = 22;
-    if (i <= 3) {
-      drawHomeIcon(i, 20, y + 3, iconColor);
-      textX = 50;
-    }
-
-    display.setTextSize(2);
-    display.setCursor(textX, y + 3);
-    display.print(homeItems[i]);
-
-    if (i == 4) {
-      display.setTextSize(1);
+    uint16_t fg = selected ? GxEPD_WHITE : GxEPD_BLACK;
+    if (selected) ui.fillRoundRect(ROW_X, y, ROW_W, rowH - 1, 4, GxEPD_BLACK);
+    ui.setTextColor(fg);
+    drawHomeIcon(i, TEXT_MARGIN_X, y + (rowH - 18) / 2, fg);
+    ui.setTextSize(2);
+    ui.setCursor(TEXT_MARGIN_X + 30, y + (rowH - 15) / 2);
+    ui.print(homeItems[i]);
+    if (i == HOME_NOTIFICATIONS && notificationCount) {
+      ui.setTextSize(1);
       String n = String(notificationCount);
-      int nx = display.width() - 28 - n.length() * 6;
-      display.setCursor(nx, y + 7);
-      display.print(n);
+      ui.setCursor(ROW_X + ROW_W - 12 - n.length() * 6, y + (rowH - 7) / 2);
+      ui.print(n);
     }
   }
-  display.setTextColor(GxEPD_BLACK);
+  ui.setTextColor(GxEPD_BLACK);
+  ui.setTextSize(1);
 }
 
-void drawFooter(const char* text) {
-  display.drawFastHLine(0, display.height() - 25, display.width(), GxEPD_BLACK);
-  display.setTextSize(1);
-  display.setCursor(10, display.height() - 9);
-  display.print(text);
+// Footer hint on the left, optional short status (page %, counts) on the right.
+void drawFooter(const char* text, const String& right) {
+  ui.drawFastHLine(0, FOOTER_LINE_Y, UI_W, GxEPD_BLACK);
+  ui.setTextSize(1);
+  ui.setTextColor(GxEPD_BLACK);
+  int room = (UI_W - 2 * (TEXT_MARGIN_X - 8)) / 6 - (right.length() ? right.length() + 2 : 0);
+  ui.setCursor(TEXT_MARGIN_X - 8, FOOTER_TEXT_Y);
+  ui.print(fitText(text, room));
+  if (right.length()) {
+    ui.setCursor(UI_W - (TEXT_MARGIN_X - 8) - right.length() * 6, FOOTER_TEXT_Y);
+    ui.print(right);
+  }
 }
 
 void drawWorkoutTimer() {
   if (!workoutTimerRunning) return;
   String t = String("TIME ") + workoutTimerText();
-  display.setTextColor(GxEPD_WHITE);
-  display.setTextSize(1);
-  int x = (display.width() - (int)t.length() * 6) / 2;
-  display.setCursor(x, 11);
-  display.print(t);
-  display.setTextColor(GxEPD_BLACK);
+  ui.setTextColor(GxEPD_WHITE);
+  ui.setTextSize(1);
+  ui.setCursor((UI_W - (int)t.length() * 6) / 2, STATUS_Y);
+  ui.print(t);
+  ui.setTextColor(GxEPD_BLACK);
 }
 
-void drawMenu(const char* const* items, int count, int selected, int startY = 48) {
-  const int rowH = 34;
-  int first = 0;
-  int visible = max(1, (display.height() - 26 - startY) / rowH);
-  if (selected >= visible) first = selected - visible + 1;
-  for (int row = 0, i = first; i < count && row < visible; i++, row++) {
-    int y = startY + row * rowH;
-    if (i == selected) {
-      display.fillRoundRect(10, y - 5, display.width() - 20, 29, 5, GxEPD_BLACK);
-      display.setTextColor(GxEPD_WHITE);
-    } else display.setTextColor(GxEPD_BLACK);
-    display.setTextSize(2);
-    display.setCursor(22, y + 15);
-    display.print(items[i]);
+// One scrolling list layout for every list screen: rows of rowH starting at top, the
+// selected row filled black with white text, and a scroll bar when not everything fits.
+// drawRow(index, y, selected) prints one row; the text colour is already set.
+void drawList(int count, int selected, int top, int rowH, int visible, RowDrawer drawRow) {
+  int first = constrain(selected - visible / 2, 0, max(0, count - visible));
+  bool scroll = count > visible;
+  int w = ROW_W - (scroll ? 7 : 0);
+  for (int row = 0, i = first; i < count && row < visible; row++, i++) {
+    int y = top + row * rowH;
+    bool sel = i == selected;
+    if (sel) ui.fillRoundRect(ROW_X, y, w, rowH - 3, 4, GxEPD_BLACK);
+    ui.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+    ui.setTextSize(1);
+    drawRow(i, y, sel);
   }
-  display.setTextColor(GxEPD_BLACK);
+  ui.setTextColor(GxEPD_BLACK);
+  ui.setTextSize(1);
+  if (scroll) {
+    int trackH = visible * rowH - 3;
+    int thumbH = max(10, trackH * visible / count);
+    int thumbY = top + (trackH - thumbH) * first / max(1, count - visible);
+    ui.drawFastVLine(ROW_X + ROW_W - 2, top, trackH, GxEPD_BLACK);
+    ui.fillRect(ROW_X + ROW_W - 4, thumbY, 5, thumbH, GxEPD_BLACK);
+  }
+}
+
+// The button under a list (CLEAR COMPLETED, CLEAR NOTIFICATIONS), right-aligned.
+void drawListButton(const char* label, bool selected) {
+  int w = strlen(label) * 6 + 32;
+  int x = ROW_X + ROW_W - w;
+  if (selected) ui.fillRoundRect(x, LIST_BUTTON_Y, w, 25, 5, GxEPD_BLACK);
+  else ui.drawRoundRect(x, LIST_BUTTON_Y, w, 25, 5, GxEPD_BLACK);
+  ui.setTextColor(selected ? GxEPD_WHITE : GxEPD_BLACK);
+  ui.setTextSize(1);
+  ui.setCursor(x + 16, LIST_BUTTON_Y + 9);
+  ui.print(label);
+  ui.setTextColor(GxEPD_BLACK);
+}
+
+// Empty list: a short headline and a one-line hint, plus a card notice where files are
+// expected on the card.
+void drawEmptyState(const char* title, const char* hint, bool needsCard) {
+  ui.setTextColor(GxEPD_BLACK);
+  ui.setTextSize(2);
+  ui.setCursor(TEXT_MARGIN_X, 86);
+  ui.print(title);
+  ui.setTextSize(1);
+  ui.setCursor(TEXT_MARGIN_X, 114);
+  ui.print(fitText(hint, (UI_W - 2 * TEXT_MARGIN_X) / 6));
+  if (needsCard && !sdMounted) {
+    ui.setCursor(TEXT_MARGIN_X, 134);
+    ui.print("No SD card: insert one, then Settings > Check for SD card.");
+  }
+}
+
+// Size-2 menu rows (Settings).
+void drawMenu(const char* const* items, int count, int selected, int top) {
+  static const char* const* menuItems;
+  menuItems = items;
+  int visible = max(1, (LIST_BOTTOM - top) / 28);
+  drawList(count, selected, top, 28, visible, [](int i, int y, bool) {
+    ui.setTextSize(2);
+    ui.setCursor(TEXT_MARGIN_X, y + 5);
+    ui.print(menuItems[i]);
+  });
 }
 
 void drawWrapped(const String& text, int x, int y, int maxChars, int lineHeight, int maxLines) {
@@ -1312,8 +1446,8 @@ void drawWrapped(const String& text, int x, int y, int maxChars, int lineHeight,
     }
     String chunk = text.substring(pos, end);
     chunk.trim();
-    display.setCursor(x, y + line * lineHeight);
-    display.print(chunk);
+    ui.setCursor(x, y + line * lineHeight);
+    ui.print(chunk);
     pos = end;
     while (pos < (int)text.length() && text[pos] == ' ') pos++;
     line++;
@@ -1412,14 +1546,7 @@ void stopWorkoutTimer() {
 
 String workoutTimerText() {
   if (!workoutTimerRunning) return "00:00";
-  uint32_t totalSeconds = (millis() - workoutStartedAt) / 1000UL;
-  uint32_t hours = totalSeconds / 3600UL;
-  uint32_t minutes = (totalSeconds % 3600UL) / 60UL;
-  uint32_t seconds = totalSeconds % 60UL;
-  char buf[12];
-  if (hours) snprintf(buf, sizeof(buf), "%lu:%02lu:%02lu", (unsigned long)hours, (unsigned long)minutes, (unsigned long)seconds);
-  else snprintf(buf, sizeof(buf), "%02lu:%02lu", (unsigned long)minutes, (unsigned long)seconds);
-  return String(buf);
+  return durationText((millis() - workoutStartedAt) / 1000UL);
 }
 
 String weightLabel(const Exercise& ex, int weight) {
@@ -1427,41 +1554,36 @@ String weightLabel(const Exercise& ex, int weight) {
   return String(weight) + " lb";
 }
 
-void drawWheel(const char* top, const char* right, const char* bottom, const char* left, int selected, const char* center) {
-  const int cx = 208;
+// Circular menu: pushing the joystick toward a label selects it at once.
+void drawWheel(const char* top, const char* right, const char* bottom, const char* left, const char* center) {
+  const int cx = UI_W / 2;
   const int cy = 128;
-  display.drawCircle(cx, cy, 42, GxEPD_BLACK);
-  display.drawCircle(cx, cy, 43, GxEPD_BLACK);
-  display.setTextSize(2);
-  int tw = strlen(center) * 12;
-  display.setCursor(cx - tw / 2, cy + 6);
-  display.print(center);
+  ui.drawCircle(cx, cy, 42, GxEPD_BLACK);
+  ui.drawCircle(cx, cy, 43, GxEPD_BLACK);
+  ui.setTextSize(2);
+  ui.setCursor(cx - (int)strlen(center) * 6, cy - 7);
+  ui.print(center);
 
   struct WheelItem { const char* text; int x; int y; int w; };
-  WheelItem items[4] = {
-    {top,    140, 54, 136},
-    {right,  288, 121, 122},
-    {bottom, 140, 197, 136},
-    {left,     6, 121, 122}
+  const WheelItem items[4] = {
+    {top,    140, 62, 136},
+    {right,  288, 128, 122},
+    {bottom, 140, 196, 136},
+    {left,     6, 128, 122}
   };
-  for (int i = 0; i < 4; i++) {
-    int textSize = ((int)strlen(items[i].text) * 12 > items[i].w - 4) ? 1 : 2;
+  for (const WheelItem& item : items) {
+    int textSize = ((int)strlen(item.text) * 12 > item.w - 4) ? 1 : 2;
     int charW = textSize == 1 ? 6 : 12;
-    int textW = strlen(items[i].text) * charW;
-    int x = items[i].x + (items[i].w - textW) / 2;
-    if (i == selected) {
-      display.fillRoundRect(items[i].x, items[i].y - 17, items[i].w, 28, 5, GxEPD_BLACK);
-      display.setTextColor(GxEPD_WHITE);
-    }
-    display.setTextSize(textSize);
-    display.setCursor(max(items[i].x + 2, x), items[i].y + (textSize == 1 ? 1 : 3));
-    display.print(items[i].text);
-    display.setTextColor(GxEPD_BLACK);
+    int textW = strlen(item.text) * charW;
+    ui.setTextSize(textSize);
+    ui.setCursor(max(item.x + 2, item.x + (item.w - textW) / 2), item.y - (textSize == 1 ? 4 : 7));
+    ui.print(item.text);
   }
-  display.drawLine(cx, cy - 44, cx, 82, GxEPD_BLACK);
-  display.drawLine(cx + 44, cy, 286, cy, GxEPD_BLACK);
-  display.drawLine(cx, cy + 44, cx, 184, GxEPD_BLACK);
-  display.drawLine(cx - 44, cy, 130, cy, GxEPD_BLACK);
+  ui.drawLine(cx, cy - 44, cx, 74, GxEPD_BLACK);
+  ui.drawLine(cx + 44, cy, 286, cy, GxEPD_BLACK);
+  ui.drawLine(cx, cy + 44, cx, 184, GxEPD_BLACK);
+  ui.drawLine(cx - 44, cy, 130, cy, GxEPD_BLACK);
+  ui.setTextSize(1);
 }
 
 void beginExercise(int exerciseIndex, bool fromRoutine) {
@@ -1522,100 +1644,90 @@ void finishRoutine() {
   currentScreen = SCREEN_WORKOUT_COMPLETE;
 }
 
+String durationText(uint32_t totalSeconds) {
+  uint32_t hours = totalSeconds / 3600UL;
+  uint32_t minutes = (totalSeconds % 3600UL) / 60UL;
+  uint32_t seconds = totalSeconds % 60UL;
+  char buf[16];
+  if (hours > 0) snprintf(buf, sizeof(buf), "%lu:%02lu:%02lu", (unsigned long)hours, (unsigned long)minutes, (unsigned long)seconds);
+  else snprintf(buf, sizeof(buf), "%02lu:%02lu", (unsigned long)minutes, (unsigned long)seconds);
+  return String(buf);
+}
+
+String percentText(uint32_t pos, uint32_t size) {
+  if (!size) return "";
+  return String(min(100, (int)((pos * 100ULL) / size))) + "%";
+}
+
 void drawCurrentScreen() {
-  display.fillScreen(GxEPD_WHITE);
+  ui.fillScreen(GxEPD_WHITE);
+  ui.setTextColor(GxEPD_BLACK);
+  ui.setTextSize(1);
 
   switch (currentScreen) {
     case SCREEN_HOME: {
       drawHeader("INK");
       drawHomeMenu();
-      drawFooter("Move: joystick   Select: press   Sleep: hold");
+      if (migratedFileCount > 0) drawFooter((String("Moved ") + migratedFileCount + " files into /ink on the SD card").c_str());
+      else drawFooter("Move: joystick   Select: press   Sleep: hold");
       break;
     }
 
     case SCREEN_GOALS: {
       drawHeader("TODAY");
       if (!goalCount) {
-        display.setTextSize(2);
-        display.setCursor(16, 78); display.print("No goals yet.");
-        display.setTextSize(1);
-        display.setCursor(16, 106); display.print("Press to open Sync Mode and add them from your phone.");
-      } else {
-        int first = min(max(0, selectedIndex - 3), max(0, goalCount - 5));
-        int y = 58;
-        for (int i = first; i < goalCount && i < first + 5; i++, y += 27) {
-          bool selected = i == selectedIndex;
-          if (selected) display.drawRoundRect(7, y - 14, 401, 23, 4, GxEPD_BLACK);
-          display.drawRect(15, y - 9, 13, 13, GxEPD_BLACK);
-          if (goals[i].done) {
-            display.drawLine(17, y - 3, 21, y + 2, GxEPD_BLACK);
-            display.drawLine(21, y + 2, 27, y - 7, GxEPD_BLACK);
-          }
-          display.setTextSize(1);
-          display.setCursor(38, y + 1);
-          String t = goals[i].text;
-          if (t.length() > 57) t = t.substring(0, 54) + "...";
-          display.print(t);
-        }
+        drawEmptyState("No goals yet.", "Press to open Sync and add them from your phone.");
+        drawFooter("Press: open Sync   Left: back");
+        break;
       }
-      bool clearSelected = selectedIndex == goalCount;
-      if (clearSelected) { display.fillRoundRect(258, 182, 150, 27, 5, GxEPD_BLACK); display.setTextColor(GxEPD_WHITE); }
-      else display.drawRoundRect(258, 182, 150, 27, 5, GxEPD_BLACK);
-      display.setTextSize(1); display.setCursor(274, 199); display.print("CLEAR COMPLETED");
-      display.setTextColor(GxEPD_BLACK);
-      drawFooter("Up/down: navigate   Press: check / clear   Left: back");
+      drawList(goalCount, selectedIndex, CONTENT_TOP, 26, 5, [](int i, int y, bool sel) {
+        uint16_t fg = sel ? GxEPD_WHITE : GxEPD_BLACK;
+        ui.drawRect(TEXT_MARGIN_X, y + 5, 13, 13, fg);
+        if (goals[i].done) {
+          ui.drawLine(TEXT_MARGIN_X + 2, y + 11, TEXT_MARGIN_X + 6, y + 16, fg);
+          ui.drawLine(TEXT_MARGIN_X + 6, y + 16, TEXT_MARGIN_X + 12, y + 7, fg);
+        }
+        ui.setCursor(TEXT_MARGIN_X + 22, y + 8);
+        ui.print(fitText(goals[i].text, 58));
+      });
+      int done = 0;
+      for (int i = 0; i < goalCount; i++) done += goals[i].done ? 1 : 0;
+      drawListButton("CLEAR COMPLETED", selectedIndex == goalCount);
+      drawFooter("Up/down: move   Press: check   Left: back", String(done) + "/" + String(goalCount) + " done");
       break;
     }
 
     case SCREEN_READER_LIST: {
       drawHeader("READER");
       if (!bookCount) {
-        display.setTextSize(2);
-        display.setCursor(18, 80);
-        display.print("No books yet.");
-        display.setTextSize(1);
-        display.setCursor(18, 110);
-        display.print("Press to open Sync Mode and upload a .txt book.");
-      } else {
-        int first = max(0, selectedIndex - 4);
-        int y = 60;
-        for (int i = first; i < bookCount && i < first + 5; i++, y += 32) {
-          if (i == selectedIndex) {
-            display.fillRoundRect(10, y - 17, display.width() - 20, 28, 4, GxEPD_BLACK);
-            display.setTextColor(GxEPD_WHITE);
-          }
-          display.setTextSize(1);
-          display.setCursor(22, y);
-          String name = bookNames[i];
-          if (name.length() > 55) name = name.substring(0, 52) + "...";
-          display.print(name);
-          display.setTextColor(GxEPD_BLACK);
-        }
+        drawEmptyState("No books yet.", "Copy .txt books to /ink/books, or press to upload by Sync.", true);
+        drawFooter("Press: open Sync   Left: back");
+        break;
       }
-      drawFooter("Press: open   Left: back");
+      drawList(bookCount, selectedIndex, CONTENT_TOP, 26, 6, [](int i, int y, bool) {
+        ui.setCursor(TEXT_MARGIN_X, y + 8);
+        ui.print(fitMiddle(bookTitle(i), 64));
+      });
+      drawFooter("Up/down: move   Press: open   Left: back", String(bookCount) + (bookCount == 1 ? " book" : " books"));
       break;
     }
 
     case SCREEN_READER_PAGE: {
-      String title = currentBook >= 0 ? bookNames[currentBook] : "BOOK";
-      drawHeader(title.c_str());
-      display.setTextSize(1);
-      drawWrapped(readerPageText, 12, 56, 64, 16, readerMessage.length() ? 8 : 9);
+      drawHeader(bookTitle(currentBook).c_str());
+      drawWrapped(readerPageText, TEXT_MARGIN_X - 6, CONTENT_TOP + 8, 65, 16, readerMessage.length() ? 8 : 10);
       if (readerMessage.length()) {
-        display.fillRect(8, 184, 400, 24, GxEPD_WHITE);
-        display.drawRoundRect(8, 184, 400, 24, 4, GxEPD_BLACK);
-        display.setCursor(14, 200);
-        String msg = readerMessage;
-        if (msg.length() > 63) msg = msg.substring(0, 60) + "...";
-        display.print(msg);
+        ui.fillRect(ROW_X, 186, ROW_W, 25, GxEPD_WHITE);
+        ui.drawRoundRect(ROW_X, 186, ROW_W, 25, 4, GxEPD_BLACK);
+        ui.setCursor(TEXT_MARGIN_X - 4, 195);
+        ui.print(fitText(readerMessage, 64));
       }
-      drawFooter("Left/right: page   Down: exit book   Press: tools");
+      drawFooter("Left/right: page   Down: books   Press: tools", percentText(readerPageStart, readerBookSize));
       break;
     }
 
     case SCREEN_READER_TOOLS: {
       drawHeader("READER TOOLS");
-      drawWheel("BOOKMARK", "BOOKMARKS", isCurrentBookBible() ? "BIBLE LOOKUP" : "CHAPTER LOOKUP", "BACK", -1, "READ");
+      drawWheel("BOOKMARK", "BOOKMARKS", currentBookIsBible ? "BIBLE LOOKUP" : "CHAPTER LOOKUP", "BACK", "READ");
       drawFooter("Push a direction to select");
       break;
     }
@@ -1623,76 +1735,73 @@ void drawCurrentScreen() {
     case SCREEN_READER_BOOKMARKS: {
       drawHeader("BOOKMARKS");
       if (!readerBookmarkCount) {
-        display.setTextSize(2);
-        display.setCursor(18, 88);
-        display.print("No bookmarks yet.");
-        display.setTextSize(1);
-        display.setCursor(18, 116);
-        display.print("Reader Tools > Bookmark saves the current page.");
-      } else {
-        String path = DIR_BOOKS "/" + bookNames[currentBook];
-        File bf = storageFS->open(path, FILE_READ);
-        uint32_t size = bf ? bf.size() : 0;
-        if (bf) bf.close();
-        int first = max(0, readerBookmarkIndex - 4);
-        int y = 62;
-        for (int i = first; i < readerBookmarkCount && i < first + 5; i++, y += 31) {
-          if (i == readerBookmarkIndex) display.fillRoundRect(9, y - 16, display.width() - 18, 27, 4, GxEPD_BLACK);
-          display.setTextColor(i == readerBookmarkIndex ? GxEPD_WHITE : GxEPD_BLACK);
-          display.setTextSize(1);
-          display.setCursor(20, y);
-          display.print("Bookmark "); display.print(i + 1);
-          if (size) {
-            int pct = min(100, (int)((readerBookmarks[i] * 100ULL) / size));
-            display.setCursor(375, y); display.print(pct); display.print("%");
-          }
-        }
-        display.setTextColor(GxEPD_BLACK);
+        drawEmptyState("No bookmarks yet.", "Reader Tools > Bookmark saves the current page.");
+        drawFooter("Left: back");
+        break;
       }
-      drawFooter("Up/down: choose   Press: open   Right: delete   Left: back");
+      drawList(readerBookmarkCount, readerBookmarkIndex, CONTENT_TOP, 26, 6, [](int i, int y, bool) {
+        ui.setCursor(TEXT_MARGIN_X, y + 8);
+        ui.print("Bookmark ");
+        ui.print(i + 1);
+        String pct = percentText(readerBookmarks[i], readerBookSize);
+        ui.setCursor(ROW_X + ROW_W - 18 - pct.length() * 6, y + 8);
+        ui.print(pct);
+      });
+      drawFooter("Press: open   Right: delete   Left: back");
       break;
     }
 
     case SCREEN_BIBLE_LOOKUP: {
-      bool bible = isCurrentBookBible();
+      bool bible = currentBookIsBible;
       drawHeader(bible ? "BIBLE LOOKUP" : "CHAPTER LOOKUP");
       if (bible) {
         const int xs[4] = {8, 160, 250, 340};
         const int ws[4] = {144, 82, 82, 68};
         const char* labels[4] = {"BOOK", "CHAPTER", "VERSE", "GO"};
         for (int i = 0; i < 4; i++) {
-          if (i == bibleLookupField) display.fillRoundRect(xs[i], 78, ws[i], 68, 6, GxEPD_BLACK);
-          else display.drawRoundRect(xs[i], 78, ws[i], 68, 6, GxEPD_BLACK);
-          display.setTextColor(i == bibleLookupField ? GxEPD_WHITE : GxEPD_BLACK);
-          display.setTextSize(1); display.setCursor(xs[i] + 6, 96); display.print(labels[i]);
-          if (i == 0) {
-            String b = bibleBooks[bibleBookIndex]; if (b.length() > 20) b = b.substring(0, 20);
-            display.setCursor(xs[i] + 6, 124); display.print(b);
-          } else if (i == 1) { display.setTextSize(2); display.setCursor(xs[i] + 27, 127); display.print(bibleChapter); }
-          else if (i == 2) { display.setTextSize(2); display.setCursor(xs[i] + 26, 127); display.print(bibleVerse); }
-          else { display.setTextSize(2); display.setCursor(xs[i] + 18, 127); display.print("GO"); }
+          bool sel = i == bibleLookupField;
+          if (sel) ui.fillRoundRect(xs[i], 72, ws[i], 68, 6, GxEPD_BLACK);
+          else ui.drawRoundRect(xs[i], 72, ws[i], 68, 6, GxEPD_BLACK);
+          ui.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+          ui.setTextSize(1);
+          ui.setCursor(xs[i] + 8, 82);
+          ui.print(labels[i]);
+          ui.setTextSize(i == 0 ? 1 : 2);
+          if (i == 0) { ui.setCursor(xs[i] + 8, 112); ui.print(fitText(bibleBooks[bibleBookIndex], 22)); }
+          else if (i == 1) { ui.setCursor(xs[i] + 8, 106); ui.print(bibleChapter); }
+          else if (i == 2) { ui.setCursor(xs[i] + 8, 106); ui.print(bibleVerse); }
+          else { ui.setCursor(xs[i] + 22, 106); ui.print("GO"); }
         }
-        display.setTextColor(GxEPD_BLACK); display.setTextSize(1);
-        String ref = String(bibleBooks[bibleBookIndex]) + " " + String(bibleChapter) + ":" + String(bibleVerse);
-        display.setCursor(12, 169); display.print("Find: "); display.print(ref);
+        ui.setTextColor(GxEPD_BLACK);
+        ui.setTextSize(1);
+        ui.setCursor(TEXT_MARGIN_X, 154);
+        ui.print("Find: ");
+        ui.print(String(bibleBooks[bibleBookIndex]) + " " + String(bibleChapter) + ":" + String(bibleVerse));
       } else {
         const int x1 = 52, x2 = 244;
-        if (bibleLookupField == 0) display.fillRoundRect(x1, 78, 150, 78, 6, GxEPD_BLACK);
-        else display.drawRoundRect(x1, 78, 150, 78, 6, GxEPD_BLACK);
-        display.setTextColor(bibleLookupField == 0 ? GxEPD_WHITE : GxEPD_BLACK);
-        display.setTextSize(1); display.setCursor(x1 + 12, 99); display.print("CHAPTER");
-        display.setTextSize(3); display.setCursor(x1 + 55, 140); display.print(bibleChapter);
-        if (bibleLookupField == 1) display.fillRoundRect(x2, 78, 120, 78, 6, GxEPD_BLACK);
-        else display.drawRoundRect(x2, 78, 120, 78, 6, GxEPD_BLACK);
-        display.setTextColor(bibleLookupField == 1 ? GxEPD_WHITE : GxEPD_BLACK);
-        display.setTextSize(1); display.setCursor(x2 + 12, 99); display.print("FIND");
-        display.setTextSize(3); display.setCursor(x2 + 37, 140); display.print("GO");
-        display.setTextColor(GxEPD_BLACK); display.setTextSize(1);
-        display.setCursor(12, 174); display.print("Looks for a heading such as Chapter "); display.print(bibleChapter);
+        for (int i = 0; i < 2; i++) {
+          int x = i == 0 ? x1 : x2, w = i == 0 ? 150 : 120;
+          bool sel = bibleLookupField == i;
+          if (sel) ui.fillRoundRect(x, 72, w, 78, 6, GxEPD_BLACK);
+          else ui.drawRoundRect(x, 72, w, 78, 6, GxEPD_BLACK);
+          ui.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+          ui.setTextSize(1);
+          ui.setCursor(x + 12, 84);
+          ui.print(i == 0 ? "CHAPTER" : "FIND");
+          ui.setTextSize(3);
+          ui.setCursor(x + 12, 110);
+          if (i == 0) ui.print(bibleChapter);
+          else ui.print("GO");
+        }
+        ui.setTextColor(GxEPD_BLACK);
+        ui.setTextSize(1);
+        ui.setCursor(TEXT_MARGIN_X, 164);
+        ui.print("Looks for a heading such as Chapter ");
+        ui.print(bibleChapter);
       }
       if (bibleLookupMessage.length()) {
-        display.setTextSize(1); display.setCursor(12, 197);
-        String msg = bibleLookupMessage; if (msg.length() > 64) msg = msg.substring(0, 61) + "..."; display.print(msg);
+        ui.setCursor(TEXT_MARGIN_X, 186);
+        ui.print(fitText(bibleLookupMessage, 64));
       }
       drawFooter("Left/right: field   Up/down: change   Press: next/go");
       break;
@@ -1701,16 +1810,16 @@ void drawCurrentScreen() {
     case SCREEN_WORKOUT_HUB: {
       drawHeader("WORKOUT");
       drawWorkoutTimer();
-      drawWheel("WORKOUT", "ADD EXERCISE", "HISTORY", "EXIT", -1, "GYM");
+      drawWheel("WORKOUT", "ADD EXERCISE", "HISTORY", "EXIT", "GYM");
       drawFooter("Push a direction to select");
       break;
     }
 
     case SCREEN_WORKOUT_CATEGORY: {
-      drawHeader(editingRoutine ? "ADD / ROUTINE" : "CHOOSE WORKOUT");
+      drawHeader(editingRoutine ? "EDIT ROUTINE" : "CHOOSE WORKOUT");
       drawWorkoutTimer();
-      drawWheel("PUSH", "BACK", "LEGS", "EXIT", -1, editingRoutine ? "EDIT" : "START");
-      drawFooter("Push a direction to select");
+      drawWheel("PUSH", "BACK", "LEGS", "EXIT", editingRoutine ? "EDIT" : "START");
+      drawFooter("Push a direction to select   Left: workout menu");
       break;
     }
 
@@ -1718,40 +1827,29 @@ void drawCurrentScreen() {
       String title = String(categoryName(activeCategory)) + " WORKOUT";
       drawHeader(title.c_str());
       drawWorkoutTimer();
-      int categoryCount = categoryExerciseCount(activeCategory);
-      int total = categoryCount + 1;
-      int first = max(0, exerciseListIndex - 3);
-      int y = 56;
-      for (int row = 0, item = first; item < total && row < 5; row++, item++, y += 37) {
-        if (item == exerciseListIndex) {
-          display.fillRoundRect(8, y - 17, display.width() - 16, 31, 4, GxEPD_BLACK);
-          display.setTextColor(GxEPD_WHITE);
-        }
-        display.setTextSize(1);
-        display.setCursor(18, y);
+      drawList(categoryExerciseCount(activeCategory) + 1, exerciseListIndex, CONTENT_TOP, 26, 6, [](int item, int y, bool) {
+        ui.setCursor(TEXT_MARGIN_X, y + 8);
         if (item == 0) {
-          display.print("START ROUTINE  (");
-          display.print(routineExerciseCount(activeCategory));
-          display.print(" exercises)");
-        } else {
-          int idx = categoryExerciseAt(activeCategory, item - 1);
-          if (idx >= 0) {
-            Exercise& ex = exercises[idx];
-            display.print(ex.name);
-            display.setCursor(210, y);
-            display.print("PB ");
-            if (ex.pbWeight > 0) { display.print(ex.pbWeight); display.print("lb"); } else display.print("--");
-            display.setCursor(292, y);
-            display.print("Last ");
-            if (ex.lastSets > 0) {
-              display.print(ex.lastSets); display.print("x"); display.print(ex.lastReps); display.print(" ");
-              display.print(weightLabel(ex, ex.lastWeight));
-            } else display.print("--");
-          }
+          ui.print("START ROUTINE  (");
+          ui.print(routineExerciseCount(activeCategory));
+          ui.print(" exercises)");
+          return;
         }
-        display.setTextColor(GxEPD_BLACK);
-      }
-      drawFooter("Up/down: browse   Press: open   Left: categories");
+        int idx = categoryExerciseAt(activeCategory, item - 1);
+        if (idx < 0) return;
+        Exercise& ex = exercises[idx];
+        ui.print(fitText(ex.name, 30));
+        ui.setCursor(206, y + 8);
+        ui.print("PB ");
+        if (ex.pbWeight > 0) { ui.print(ex.pbWeight); ui.print("lb"); } else ui.print("--");
+        ui.setCursor(288, y + 8);
+        ui.print("Last ");
+        if (ex.lastSets > 0) {
+          ui.print(ex.lastSets); ui.print("x"); ui.print(ex.lastReps); ui.print(" ");
+          ui.print(weightLabel(ex, ex.lastWeight));
+        } else ui.print("--");
+      });
+      drawFooter("Up/down: move   Press: open   Left: categories");
       break;
     }
 
@@ -1759,48 +1857,36 @@ void drawCurrentScreen() {
       String title = String("EDIT ") + categoryName(activeCategory) + " ROUTINE";
       drawHeader(title.c_str());
       drawWorkoutTimer();
-      int count = categoryExerciseCount(activeCategory);
-      int first = max(0, routineEditIndex - 3);
-      int y = 58;
-      for (int row = 0, pos = first; pos < count && row < 5; row++, pos++, y += 37) {
+      drawList(categoryExerciseCount(activeCategory), routineEditIndex, CONTENT_TOP, 26, 6, [](int pos, int y, bool sel) {
         int idx = categoryExerciseAt(activeCategory, pos);
-        if (idx < 0) continue;
-        Exercise& ex = exercises[idx];
-        if (pos == routineEditIndex) display.drawRoundRect(7, y - 17, display.width() - 14, 31, 4, GxEPD_BLACK);
-        display.drawRect(18, y - 10, 16, 16, GxEPD_BLACK);
-        if (ex.inRoutine) {
-          display.fillRect(22, y - 6, 8, 8, GxEPD_BLACK);
-        }
-        display.setTextSize(1);
-        display.setCursor(46, y + 1);
-        display.print(ex.name);
-        display.setCursor(340, y + 1);
-        if (routineRank[idx] > 0) {
-          display.print("#"); display.print(routineRank[idx]);
-        } else display.print("optional");
-      }
+        if (idx < 0) return;
+        uint16_t fg = sel ? GxEPD_WHITE : GxEPD_BLACK;
+        ui.drawRect(TEXT_MARGIN_X, y + 4, 15, 15, fg);
+        if (routineRank[idx] > 0) ui.fillRect(TEXT_MARGIN_X + 4, y + 8, 7, 7, fg);
+        ui.setCursor(TEXT_MARGIN_X + 24, y + 8);
+        ui.print(exercises[idx].name);
+        ui.setCursor(330, y + 8);
+        if (routineRank[idx] > 0) { ui.print("#"); ui.print(routineRank[idx]); }
+        else ui.print("optional");
+      });
       drawFooter("Press: add/remove (order added = workout order)   Left: back");
       break;
     }
 
     case SCREEN_WORKOUT_COMPLETE: {
       drawHeader("WORKOUT COMPLETE");
-      display.setTextSize(1);
-      display.setCursor(146, 68); display.print(categoryName(activeCategory));
-      display.setCursor(145, 84); display.print(lastWorkoutExerciseCount); display.print(" exercises");
-
-      uint32_t totalSeconds = lastWorkoutDurationSeconds;
-      uint32_t hours = totalSeconds / 3600UL;
-      uint32_t minutes = (totalSeconds % 3600UL) / 60UL;
-      uint32_t seconds = totalSeconds % 60UL;
-      char timeBuf[16];
-      if (hours > 0) snprintf(timeBuf, sizeof(timeBuf), "%lu:%02lu:%02lu", (unsigned long)hours, (unsigned long)minutes, (unsigned long)seconds);
-      else snprintf(timeBuf, sizeof(timeBuf), "%02lu:%02lu", (unsigned long)minutes, (unsigned long)seconds);
-
-      display.drawRoundRect(92, 105, 232, 72, 8, GxEPD_BLACK);
-      display.setTextSize(1); display.setCursor(181, 124); display.print("TOTAL TIME");
-      display.setTextSize(3); display.setCursor(hours > 0 ? 126 : 145, 162); display.print(timeBuf);
-      drawFooter("Press, left, or down: workout menu");
+      String summary = String(categoryName(activeCategory)) + "  -  " + String(lastWorkoutExerciseCount) + " exercises";
+      ui.setCursor((UI_W - summary.length() * 6) / 2, 66);
+      ui.print(summary);
+      String t = durationText(lastWorkoutDurationSeconds);
+      ui.drawRoundRect(92, 88, 232, 80, 8, GxEPD_BLACK);
+      ui.setCursor(178, 100);
+      ui.print("TOTAL TIME");
+      ui.setTextSize(3);
+      ui.setCursor((UI_W - t.length() * 18) / 2, 124);
+      ui.print(t);
+      ui.setTextSize(1);
+      drawFooter("Press or Left: workout menu");
       break;
     }
 
@@ -1808,36 +1894,66 @@ void drawCurrentScreen() {
       Exercise& ex = exercises[activeExerciseIndex];
       drawHeader(ex.name);
       drawWorkoutTimer();
-      display.setTextSize(1);
-      display.setCursor(10, 53); display.print("PB "); if (ex.pbWeight > 0) { display.print(ex.pbWeight); display.print("lb"); } else display.print("--");
-      display.setCursor(86, 53); display.print("LAST ");
-      if (ex.lastSets > 0) { display.print(ex.lastSets); display.print("x"); display.print(ex.lastReps); display.print(" @ "); display.print(weightLabel(ex, ex.lastWeight)); } else display.print("--");
+      ui.setCursor(ROW_X + 2, 50);
+      ui.print("PB ");
+      if (ex.pbWeight > 0) { ui.print(ex.pbWeight); ui.print("lb"); } else ui.print("--");
+      ui.setCursor(86, 50);
+      ui.print("LAST ");
+      if (ex.lastSets > 0) { ui.print(ex.lastSets); ui.print("x"); ui.print(ex.lastReps); ui.print(" @ "); ui.print(weightLabel(ex, ex.lastWeight)); }
+      else ui.print("--");
       if (exerciseLastSetReps[activeExerciseIndex] > 0) {
-        display.setCursor(280, 53); display.print("FINAL "); display.print(exerciseLastSetReps[activeExerciseIndex]); display.print(" @ "); display.print(weightLabel(ex, exerciseLastSetWeight[activeExerciseIndex]));
+        ui.setCursor(280, 50);
+        ui.print("FINAL "); ui.print(exerciseLastSetReps[activeExerciseIndex]); ui.print(" @ ");
+        ui.print(weightLabel(ex, exerciseLastSetWeight[activeExerciseIndex]));
       }
-      const int topY = 66, topH = 62;
+      const int topY = 62, topH = 62;
       const int topX[3] = {8, 144, 280};
-      const int topW[3] = {128, 128, 128};
       const char* labels[3] = {"SETS", "REPS", "WEIGHT"};
       for (int i = 0; i < 3; i++) {
-        if (i == logField) display.fillRoundRect(topX[i], topY, topW[i], topH, 6, GxEPD_BLACK); else display.drawRoundRect(topX[i], topY, topW[i], topH, 6, GxEPD_BLACK);
-        display.setTextColor(i == logField ? GxEPD_WHITE : GxEPD_BLACK); display.setTextSize(1); display.setCursor(topX[i] + 9, topY + 17); display.print(labels[i]);
-        if (i == 0) { display.setTextSize(3); display.setCursor(topX[i] + 50, topY + 50); display.print(currentSets); }
-        if (i == 1) { display.setTextSize(3); display.setCursor(topX[i] + 45, topY + 50); display.print(currentReps); }
-        if (i == 2) { String w = weightLabel(ex, currentWeight); display.setTextSize(w.length() > 7 ? 1 : 2); display.setCursor(topX[i] + 20, topY + 48); display.print(w); }
+        bool sel = i == logField;
+        if (sel) ui.fillRoundRect(topX[i], topY, 128, topH, 6, GxEPD_BLACK);
+        else ui.drawRoundRect(topX[i], topY, 128, topH, 6, GxEPD_BLACK);
+        ui.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+        ui.setTextSize(1);
+        ui.setCursor(topX[i] + 9, topY + 9);
+        ui.print(labels[i]);
+        String v = i == 0 ? String(currentSets) : (i == 1 ? String(currentReps) : weightLabel(ex, currentWeight));
+        int size = v.length() > 5 ? 2 : 3;
+        ui.setTextSize(size);
+        ui.setCursor(topX[i] + (128 - (int)v.length() * 6 * size) / 2, topY + 28);
+        ui.print(v);
       }
-      display.setTextColor(GxEPD_BLACK); display.setTextSize(1); display.setCursor(10, 144); display.print("LAST SET");
-      const int sy = 150; const int sx[2] = {8, 128}; const int sw[2] = {112, 122}; const char* sl[2] = {"REPS", "WEIGHT"};
+      ui.setTextColor(GxEPD_BLACK);
+      ui.setTextSize(1);
+      ui.setCursor(ROW_X + 2, 132);
+      ui.print("LAST SET");
+      const int sy = 144;
+      const int sx[2] = {8, 128};
+      const int sw[2] = {112, 122};
+      const char* sl[2] = {"REPS", "WEIGHT"};
       for (int j = 0; j < 2; j++) {
         int field = j + 3;
-        if (field == logField) display.fillRoundRect(sx[j], sy, sw[j], 54, 5, GxEPD_BLACK); else display.drawRoundRect(sx[j], sy, sw[j], 54, 5, GxEPD_BLACK);
-        display.setTextColor(field == logField ? GxEPD_WHITE : GxEPD_BLACK); display.setTextSize(1); display.setCursor(sx[j] + 8, sy + 16); display.print(sl[j]);
-        if (field == 3) { display.setTextSize(2); display.setCursor(sx[j] + 45, sy + 43); display.print(currentFinalReps); }
-        else { String fw = weightLabel(ex, currentFinalWeight); display.setTextSize(fw.length() > 7 ? 1 : 2); display.setCursor(sx[j] + 16, sy + 43); display.print(fw); }
+        bool sel = field == logField;
+        if (sel) ui.fillRoundRect(sx[j], sy, sw[j], 62, 5, GxEPD_BLACK);
+        else ui.drawRoundRect(sx[j], sy, sw[j], 62, 5, GxEPD_BLACK);
+        ui.setTextColor(sel ? GxEPD_WHITE : GxEPD_BLACK);
+        ui.setTextSize(1);
+        ui.setCursor(sx[j] + 8, sy + 9);
+        ui.print(sl[j]);
+        String v = field == 3 ? String(currentFinalReps) : weightLabel(ex, currentFinalWeight);
+        ui.setTextSize(2);
+        ui.setCursor(sx[j] + (sw[j] - (int)v.length() * 12) / 2, sy + 32);
+        ui.print(v);
       }
-      if (logField == 5) { display.fillRoundRect(262, 144, 146, 60, 7, GxEPD_BLACK); display.setTextColor(GxEPD_WHITE); }
-      else { display.setTextColor(GxEPD_BLACK); display.drawRoundRect(262, 144, 146, 60, 7, GxEPD_BLACK); }
-      display.setTextSize(3); display.setCursor(302, 185); display.print("LOG"); display.setTextColor(GxEPD_BLACK);
+      bool logSel = logField == 5;
+      if (logSel) ui.fillRoundRect(262, 144, 146, 62, 7, GxEPD_BLACK);
+      else ui.drawRoundRect(262, 144, 146, 62, 7, GxEPD_BLACK);
+      ui.setTextColor(logSel ? GxEPD_WHITE : GxEPD_BLACK);
+      ui.setTextSize(3);
+      ui.setCursor(262 + (146 - 54) / 2, 165);
+      ui.print("LOG");
+      ui.setTextColor(GxEPD_BLACK);
+      ui.setTextSize(1);
       drawFooter("Left/right: field   Up/down: change   Press: next/log");
       break;
     }
@@ -1846,65 +1962,52 @@ void drawCurrentScreen() {
       drawHeader("WORKOUT HISTORY");
       drawWorkoutTimer();
       if (!workoutHistoryCount) {
-        display.setTextSize(2);
-        display.setCursor(18, 86); display.print("No workouts logged yet.");
-        display.setTextSize(1);
-        display.setCursor(18, 118); display.print("Your recent exercise entries will show here.");
-      } else {
-        int first = max(0, selectedIndex - 3);
-        int y = 57;
-        for (int row = 0, i = first; i < workoutHistoryCount && row < 4; row++, i++, y += 39) {
-          HistoryEntry& h = workoutHistory[i];
-          if (i == selectedIndex) display.drawRoundRect(7, y - 15, display.width() - 14, 34, 4, GxEPD_BLACK);
-          display.setTextSize(1);
-          display.setCursor(17, y);
-          display.print(exercises[h.exerciseIndex].name);
-          display.setCursor(260, y);
-          display.print(h.sets); display.print("x"); display.print(h.reps); display.print(" @ ");
-          display.print(weightLabel(exercises[h.exerciseIndex], h.weight));
-          if (h.finalReps > 0) {
-            display.setCursor(260, y + 11);
-            display.print("last "); display.print(h.finalReps); display.print(" @ ");
-            display.print(weightLabel(exercises[h.exerciseIndex], h.finalWeight));
-          }
-        }
+        drawEmptyState("No workouts logged yet.", "Logged exercises show here, newest first.");
+        drawFooter("Left: back");
+        break;
       }
+      drawList(workoutHistoryCount, selectedIndex, CONTENT_TOP, 32, 5, [](int i, int y, bool) {
+        HistoryEntry& h = workoutHistory[i];
+        const Exercise& ex = exercises[h.exerciseIndex];
+        ui.setCursor(TEXT_MARGIN_X, y + 6);
+        ui.print(ex.name);
+        ui.setCursor(250, y + 6);
+        ui.print(h.sets); ui.print("x"); ui.print(h.reps); ui.print(" @ "); ui.print(weightLabel(ex, h.weight));
+        if (h.finalReps > 0) {
+          ui.setCursor(250, y + 17);
+          ui.print("last "); ui.print(h.finalReps); ui.print(" @ "); ui.print(weightLabel(ex, h.finalWeight));
+        }
+      });
       drawFooter("Press: repeat exercise   Left: back");
       break;
     }
 
     case SCREEN_PHOTO_HUB: {
       drawHeader("PHOTOS");
-      drawWheel("CAMERA", "GALLERY", "PHONE SYNC", "EXIT", -1, "PHOTO");
+      drawWheel("CAMERA", "GALLERY", "PHONE SYNC", "EXIT", "PHOTO");
       drawFooter("Push a direction to select");
       break;
     }
 
-    case SCREEN_CAMERA: {
+    case SCREEN_CAMERA:
       drawPhotoBitmap("CAMERA");
       break;
-    }
 
     case SCREEN_GALLERY: {
       drawHeader("PHOTO GALLERY");
       if (!photoCount) {
-        display.setTextSize(2);
-        display.setCursor(45, 90); display.print("No photos yet.");
-        display.setTextSize(1);
-        display.setCursor(45, 120); display.print("Open Camera and press the joystick to take one.");
-      } else {
-        int first = max(0, photoIndex - 4);
-        int y = 58;
-        for (int row = 0, i = first; i < photoCount && row < 5; row++, i++, y += 32) {
-          if (i == photoIndex) display.drawRoundRect(8, y - 15, display.width() - 16, 27, 4, GxEPD_BLACK);
-          display.setTextSize(1);
-          display.setCursor(20, y); display.print(photoNames[i]);
-          display.setCursor(300, y);
-          if (screensaverPhoto == photoNames[i]) display.print("screensaver");
-          else if (i == 0) display.print("newest");
-        }
+        drawEmptyState("No photos yet.", "Open Camera and press the joystick to take one.", true);
+        drawFooter("Left: back");
+        break;
       }
-      drawFooter("Up/down: browse   Press: view   Left: back");
+      drawList(photoCount, photoIndex, CONTENT_TOP, 26, 6, [](int i, int y, bool) {
+        ui.setCursor(TEXT_MARGIN_X, y + 8);
+        ui.print(photoNames[i]);
+        const char* tag = screensaverPhoto == photoNames[i] ? "screensaver" : (i == 0 ? "newest" : "");
+        ui.setCursor(ROW_X + ROW_W - 18 - strlen(tag) * 6, y + 8);
+        ui.print(tag);
+      });
+      drawFooter("Up/down: move   Press: view   Left: back", String(photoCount) + (photoCount == 1 ? " photo" : " photos"));
       break;
     }
 
@@ -1917,83 +2020,108 @@ void drawCurrentScreen() {
     case SCREEN_NOTIFICATIONS: {
       drawHeader("NOTIFICATIONS");
       if (!notificationCount) {
-        display.setTextSize(2); display.setCursor(16, 80); display.print("Nothing new.");
-        display.setTextSize(1); display.setCursor(16, 108); display.print("Use Sync Mode to send a note to the device.");
-      } else {
-        int first = min(max(0, selectedIndex - 3), max(0, notificationCount - 4));
-        int y = 58;
-        for (int row = 0, i = first; i < notificationCount && row < 4; row++, i++, y += 31) {
-          if (i == selectedIndex) display.drawRoundRect(7, y - 15, 401, 27, 4, GxEPD_BLACK);
-          display.setTextSize(1); display.setCursor(16, y);
-          String t = notifications[i]; if (t.length() > 62) t = t.substring(0, 59) + "..."; display.print(t);
-        }
+        drawEmptyState("Nothing new.", "Use Sync to send a note from your phone.");
+        drawFooter("Left: back");
+        break;
       }
-      bool clearSelected = selectedIndex == notificationCount;
-      if (clearSelected) { display.fillRoundRect(244, 177, 164, 31, 5, GxEPD_BLACK); display.setTextColor(GxEPD_WHITE); }
-      else display.drawRoundRect(244, 177, 164, 31, 5, GxEPD_BLACK);
-      display.setTextSize(1); display.setCursor(264, 197); display.print("CLEAR NOTIFICATIONS"); display.setTextColor(GxEPD_BLACK);
-      drawFooter("Up/down: navigate   Press: clear button   Left: back");
+      drawList(notificationCount, selectedIndex, CONTENT_TOP, 26, 5, [](int i, int y, bool) {
+        ui.setCursor(TEXT_MARGIN_X, y + 8);
+        ui.print(fitText(notifications[i], 63));
+      });
+      drawListButton("CLEAR NOTIFICATIONS", selectedIndex == notificationCount);
+      drawFooter("Up/down: move   Press: clear   Left: back");
       break;
     }
 
     case SCREEN_SYNC: {
-      drawHeader("SYNC MODE");
-      display.setTextSize(1);
-      display.setCursor(18, 67); display.print("Connect your phone to:");
-      display.setTextSize(2);
-      display.setCursor(18, 98); display.print(syncSSID);
-      display.setTextSize(1);
-      display.setCursor(18, 126); display.print("Password: "); display.print(SYNC_PASSWORD);
-      display.setCursor(18, 150); display.print("Then open: http://192.168.4.1");
-      display.setCursor(18, 178); display.print(sdMounted ? "Files go to /ink on the microSD card." : "No SD card: files go to internal flash.");
-      display.setCursor(18, 202); display.print("Books, goals, notes, and full-color photos.");
-      drawFooter("Press or Left: exit sync");
+      drawHeader("SYNC");
+      ui.setCursor(TEXT_MARGIN_X, 60);
+      ui.print("Connect your phone to:");
+      ui.setTextSize(2);
+      ui.setCursor(TEXT_MARGIN_X, 76);
+      ui.print(syncSSID);
+      ui.setTextSize(1);
+      ui.setCursor(TEXT_MARGIN_X, 102);
+      ui.print("Password: ");
+      ui.print(SYNC_PASSWORD);
+      ui.setCursor(TEXT_MARGIN_X, 120);
+      ui.print("Then open: http://192.168.4.1");
+      ui.setCursor(TEXT_MARGIN_X, 146);
+      ui.print("Today list, notes, books, photos and the date.");
+      ui.setCursor(TEXT_MARGIN_X, 164);
+      ui.print(sdMounted ? "Files go to /ink on the microSD card." : "No SD card: files go to internal flash.");
+      drawFooter("Press or Left: exit Sync");
       break;
     }
 
     case SCREEN_SETTINGS: {
       drawHeader("SETTINGS");
-      display.setTextSize(1);
-      display.setCursor(18, 56);
-      display.print(storageSummary());
+      ui.setCursor(TEXT_MARGIN_X, 54);
+      ui.print(storageSummary());
+      if (sdMounted) {
+        String clock = String(sdClockHz / 1000000UL) + " MHz";
+        ui.setCursor(ROW_X + ROW_W - 10 - clock.length() * 6, 54);
+        ui.print(clock);
+      }
       const char* settingsItems[] = {"Sleep now", "Full refresh", sdMounted ? "Remount SD card" : "Check for SD card", "About"};
-      drawMenu(settingsItems, 4, selectedIndex, 80);
-      drawFooter("Hold joystick anywhere to sleep");
+      drawMenu(settingsItems, 4, selectedIndex, 70);
+      drawFooter("Press: choose   Left: back   Hold anywhere: sleep");
       break;
     }
 
     case SCREEN_ABOUT: {
       drawHeader("ABOUT");
-      display.setTextSize(2);
-      display.setCursor(18, 74); display.print("Ink Handheld v0.6");
-      display.setTextSize(1);
-      display.setCursor(18, 108); display.print("XIAO ESP32S3 Sense");
-      display.setCursor(18, 130); display.print("3.7 inch 416x240 e-paper");
-      display.setCursor(18, 152); display.print("Today, reader, workout, camera, phone sync");
-      display.setCursor(18, 182); display.print(storageSummary());
+      ui.setTextSize(2);
+      ui.setCursor(TEXT_MARGIN_X, 62);
+      ui.print("Ink Handheld " INK_VERSION);
+      ui.setTextSize(1);
+      ui.setCursor(TEXT_MARGIN_X, 92);
+      ui.print("XIAO ESP32S3 Sense, 3.7 inch 416x240 e-paper");
+      ui.setCursor(TEXT_MARGIN_X, 110);
+      ui.print("Today, reader, workout, camera, phone sync");
+      ui.setCursor(TEXT_MARGIN_X, 136);
+      ui.print(storageSummary());
+      ui.setCursor(TEXT_MARGIN_X, 154);
+      ui.print("Battery ");
+      ui.print(batteryVoltage, 2);
+      ui.print(" V");
       drawFooter("Press or Left: back");
       break;
     }
   }
 }
 
+// Draws the current screen into the RAM frame, then sends only what changed: nothing at
+// all when the frame is identical, otherwise a partial refresh of the band of rows that
+// changed. A full refresh clears ghosting every FULL_REFRESH_EVERY partial updates
+// (CAMERA_FULL_REFRESH_EVERY on the live camera preview), or when forced.
 void render(bool forceFull) {
-  // A full waveform is more disruptive, so use it less frequently.
-  // Partial updates are used for ordinary navigation; clear ghosting with a
-  // full refresh after 30 partial updates, or whenever explicitly forced.
-  bool full = forceFull || fullRefreshCountdown <= 0;
+  drawCurrentScreen();
+  const uint8_t* frame = ui.getBuffer();
+  const int rowBytes = (UI_W + 7) / 8;
+  int y0 = -1, y1 = -1;
+  for (int y = 0; y < UI_H; y++) {
+    if (memcmp(frame + y * rowBytes, shownFrame + y * rowBytes, rowBytes) != 0) {
+      if (y0 < 0) y0 = y;
+      y1 = y;
+    }
+  }
+  if (!forceFull && shownFrameValid && y0 < 0) return;
+
+  bool full = forceFull || !shownFrameValid || fullRefreshCountdown <= 0;
   if (full) {
     display.setFullWindow();
-    fullRefreshCountdown = 30;
+    fullRefreshCountdown = currentScreen == SCREEN_CAMERA ? CAMERA_FULL_REFRESH_EVERY : FULL_REFRESH_EVERY;
   } else {
-    display.setPartialWindow(0, 0, display.width(), display.height());
+    display.setPartialWindow(0, y0, UI_W, y1 - y0 + 1);
     fullRefreshCountdown--;
   }
-
   display.firstPage();
   do {
-    drawCurrentScreen();
+    display.drawBitmap(0, 0, frame, UI_W, UI_H, GxEPD_WHITE, GxEPD_BLACK);
   } while (display.nextPage());
+  memcpy(shownFrame, frame, sizeof(shownFrame));
+  shownFrameValid = true;
 }
 
 // -----------------------------------------------------------------------------
@@ -2003,23 +2131,25 @@ void enterDeepSleep() {
   if (syncModeActive) stopSyncMode();
 
   bool haveScreensaver = loadScreensaverThumbnail();
+  ui.fillScreen(GxEPD_WHITE);
+  ui.setTextColor(GxEPD_BLACK);
+  if (haveScreensaver && photoBWValid) {
+    // E-paper keeps this image visible with zero display refresh power during sleep.
+    ui.drawBitmap(ROW_X, (UI_H - PHOTO_BW_H) / 2, photoBW, PHOTO_BW_W, PHOTO_BW_H, GxEPD_BLACK);
+  } else {
+    ui.setTextSize(2);
+    ui.setCursor(58, 104);
+    ui.print("Sleeping");
+    ui.setTextSize(1);
+    ui.setCursor(58, 132);
+    ui.print("Press joystick to wake");
+  }
   display.setFullWindow();
   display.firstPage();
   do {
-    display.fillScreen(GxEPD_WHITE);
-    display.setTextColor(GxEPD_BLACK);
-    if (haveScreensaver && photoBWValid) {
-      // E-paper keeps this image visible with zero display refresh power during sleep.
-      display.drawBitmap(8, 36, photoBW, PHOTO_BW_W, PHOTO_BW_H, GxEPD_BLACK);
-    } else {
-      display.setTextSize(2);
-      display.setCursor(58, 112);
-      display.print("Sleeping");
-      display.setTextSize(1);
-      display.setCursor(58, 143);
-      display.print("Press joystick to wake");
-    }
+    display.drawBitmap(0, 0, ui.getBuffer(), UI_W, UI_H, GxEPD_WHITE, GxEPD_BLACK);
   } while (display.nextPage());
+  memcpy(shownFrame, ui.getBuffer(), sizeof(shownFrame));
 
   // Do not use display.hibernate() when RST is absent. powerOff() is safer because
   // hibernation normally needs reset to wake the display controller again.
@@ -2680,6 +2810,7 @@ void openBook(int index) {
   readerOffset = 0;
   readerPageStart = 0;
   readerMessage = "";
+  currentBookIsBible = isCurrentBookBible();
   loadReaderBookmarks();
   uint32_t startOffset = readerBookmarkCount ? readerBookmarks[readerBookmarkCount - 1] : 0;
   loadReaderPage(startOffset, false);
@@ -2726,6 +2857,7 @@ void loadReaderPage(uint32_t offset, bool recordPrevious) {
   }
 
   readerOffset = f.position();
+  readerBookSize = f.size();
   readerHasNextPage = f.available();
   f.close();
 
@@ -2881,42 +3013,29 @@ bool capturePreviewFrame() {
 }
 
 void drawPhotoBitmap(const char* title) {
-  display.fillScreen(GxEPD_WHITE);
   drawHeader(title);
-  if (photoBWValid) display.drawBitmap(8, 42, photoBW, PHOTO_BW_W, PHOTO_BW_H, GxEPD_BLACK);
-  else {
-    display.setTextSize(2);
-    display.setCursor(70, 120);
-    display.print("No image available");
-  }
+  if (photoBWValid) ui.drawBitmap(ROW_X, HEADER_H + 1, photoBW, PHOTO_BW_W, PHOTO_BW_H, GxEPD_BLACK);
+  else drawEmptyState("No image available", currentScreen == SCREEN_CAMERA ? "The camera did not return a frame." : "This photo has no e-paper version.");
   if (currentScreen == SCREEN_CAMERA) {
-    drawFooter("Press: photo   Left: back   Down: gallery");
+    drawFooter("Press: photo   Down: gallery   Left: back", photoMessage);
   } else {
     bool isSS = photoCount && photoIndex < photoCount && screensaverPhoto == photoNames[photoIndex];
-    drawFooter(isSS ? "Press: remove screensaver   Up/down: photo   Left: gallery" : "Press: set screensaver   Up/down: photo   Left: gallery");
+    drawFooter(isSS ? "Press: remove screen saver   Up/down: photo   Left: back" : "Press: set screen saver   Up/down: photo   Left: back",
+               String(photoIndex + 1) + "/" + String(photoCount));
   }
 }
 
+// The live preview is slow on purpose: about one e-paper frame per second, partial
+// refresh, with a full refresh every CAMERA_FULL_REFRESH_EVERY frames.
 void renderCameraPreview() {
   if (currentScreen != SCREEN_CAMERA) return;
-  if (!capturePreviewFrame()) {
-    photoBWValid = false;
-  }
+  if (!capturePreviewFrame()) photoBWValid = false;
   lastCameraPreviewAt = millis();
-
-  bool full = fullRefreshCountdown <= 0;
-  if (full) {
-    display.setFullWindow();
-    fullRefreshCountdown = 10;
-  } else {
-    display.setPartialWindow(0, 0, display.width(), display.height());
-    fullRefreshCountdown--;
-  }
-  display.firstPage();
-  do { drawPhotoBitmap("CAMERA"); } while (display.nextPage());
+  render(false);
 }
 
 bool capturePhoto() {
+  photoMessage = "Not saved: camera error";
   if (!cameraInitialized && !initCamera()) return false;
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return false;
@@ -2933,7 +3052,8 @@ bool capturePhoto() {
 
   bool saved = false;
   // Keep a margin so a full fallback flash never blocks saving the Today list or settings.
-  if (storageFreeBytes() > fb->len + PHOTO_BW_BYTES + 65536) {
+  bool outOfSpace = storageFreeBytes() <= fb->len + PHOTO_BW_BYTES + 65536;
+  if (!outOfSpace) {
     File out = storageFS->open(photoPath, FILE_WRITE);
     if (out) {
       saved = out.write(fb->buf, fb->len) == fb->len;
@@ -2942,6 +3062,7 @@ bool capturePhoto() {
     }
   }
   storageFault = !saved;
+  photoMessage = saved ? "Saved " + String(filename) : (outOfSpace ? "Not saved: storage full" : "Not saved: write failed");
 
   bool thumbOK = frameToBW(fb);
   esp_camera_fb_return(fb);

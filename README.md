@@ -1,4 +1,4 @@
-# Ink Handheld v0.6
+# Ink Handheld v0.7
 
 Firmware and browser prototype for the Seeed Studio XIAO ESP32S3 Sense, a 3.7 inch 416 x 240 black and white e paper display, the Sense camera and microSD board, a 2000 mAh single cell LiPo battery, and one analog joystick with a push switch.
 
@@ -51,7 +51,7 @@ Install the ESP32 board package, GxEPD2 by Jean Marc Zingg, and Adafruit GFX Lib
 
 ## Status bar
 
-The top left shows the date. The top right shows battery percentage and a small phone icon while a phone is connected to the handheld WiFi access point.
+The top left shows the date. The top right shows battery percentage, a small phone icon while a phone is connected to the handheld WiFi access point, and **NO SD** or **SD ERROR** when storage needs attention (see Storage). During a workout the elapsed time sits in the middle.
 
 The phone Sync page sends the phone time and timezone to the ESP32, allowing the date to stay correct through deep sleep while the battery remains connected.
 
@@ -59,13 +59,21 @@ The phone Sync page sends the phone time and timezone to the ESP32, allowing the
 
 The home menu contains Today, Reader, Workout, Photos, Notifications, Sync, and Settings.
 
-Today has a calendar icon. Reader has a book icon. Workout has a dumbbell icon. Photos has a camera icon. Notifications shows the unread or stored notification count rather than a separate icon.
+Every item has an icon: a calendar, a book, a dumbbell, a camera, a bell (with the stored notification count on the right), a phone for Sync and a gear for Settings. All seven fit on one screen.
 
 ## General controls
 
 A short joystick press selects normal list items. Holding the joystick press for about 1.5 seconds enters deep sleep. Pressing the joystick while sleeping wakes the ESP32.
 
 Circular menus select immediately when the joystick is pushed toward an item. No extra press is required.
+
+**Left is back everywhere.** Where Left also has a job on the screen (previous page in a book, previous field in a lookup or log entry), it does that job first and goes back once there is nothing left to step back through. Sync returns to the screen it was opened from.
+
+Every list looks and scrolls the same way: the selected row is filled black, a scroll bar appears on the right when the list is longer than the screen, long names are shortened with `...`, and the footer shows the controls on the left and a count or position on the right. Empty lists show a one-line hint.
+
+## Display refresh
+
+Each screen is drawn into a frame in RAM first and compared with what the panel already shows. Nothing is sent when nothing changed (for example a press that does nothing), and otherwise only the band of rows that changed gets a partial refresh, so moving through a list or the once-a-minute battery and 15-second workout timer updates only touch a few rows. A full refresh clears ghosting after every 30 partial refreshes (every 10 frames of the live camera preview), and Settings > Full refresh forces one.
 
 ## Today checklist
 
@@ -123,8 +131,10 @@ While inside a book:
 
 - Left: previous page
 - Right: next page
-- Down: exit the book and return to the book list
+- Down: exit the book and return to the book list (Left on the first page does the same)
 - Press: open Reader Tools
+
+The footer shows how far into the book the page is.
 
 Opening a book resumes from its newest bookmark. If it has no bookmarks, it begins at the start.
 
@@ -165,6 +175,10 @@ The thumbnail size is 400 x 168 so it fits cleanly inside the 416 x 240 layout w
 Open a photo in Gallery and press the joystick to toggle it as the sleep screen saver. When deep sleep begins, the selected monochrome thumbnail is drawn before the display controller powers down. E paper retains that image while sleeping.
 
 The original JPEG remains full color for phone offload.
+
+## Settings
+
+Settings shows the storage in use with its free and total space (and the card's SPI clock), and offers Sleep now, Full refresh, Remount SD card (Check for SD card when none is mounted) and About.
 
 ## Phone Sync
 
