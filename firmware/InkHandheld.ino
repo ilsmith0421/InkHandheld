@@ -42,6 +42,7 @@
 #include <Adafruit_GFX.h>
 #include "esp_camera.h"
 #include "img_converters.h"
+#include "jpeg_decoder.h"
 #include "esp_sleep.h"
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
@@ -142,6 +143,7 @@ typedef void (*RowDrawer)(int index, int y, bool selected);
 #define DIR_PHOTOS INK_DIR "/photos"
 #define DIR_THUMBS INK_DIR "/thumbs"
 #define DIR_WORKOUT INK_DIR "/workout"
+#define DIR_SCANS INK_DIR "/scans"
 #define PATH_WORKOUT_STATE DIR_WORKOUT "/routine.csv"
 #define PATH_WORKOUT_HISTORY DIR_WORKOUT "/history.csv"
 #define DIR_CONFLICTS INK_DIR "/old"
@@ -192,7 +194,9 @@ enum Screen {
   SCREEN_ABOUT,
   SCREEN_TIMER,
   SCREEN_TIMER_SET,
-  SCREEN_TIMER_RUN
+  SCREEN_TIMER_RUN,
+  SCREEN_SCAN,
+  SCREEN_SCAN_REVIEW
 };
 
 enum InputEvent {
@@ -288,6 +292,35 @@ static const int PHOTO_BW_BYTES = (PHOTO_W * PHOTO_H + 7) / 8;
 uint8_t photoBW[PHOTO_BW_BYTES];
 bool photoBWValid = false;
 String photoMessage;              // camera footer: last save result
+
+// Document scanner state (Photos > Scan).
+struct ScanQuad {
+  float x[4], y[4];  // corners in source pixels: top-left, top-right, bottom-right, bottom-left
+  bool found;        // false: no page found, the quad is the whole frame
+};
+
+struct ScanPage {
+  uint8_t* g4;      // CCITT G4 data (PSRAM)
+  size_t g4Len;
+  int width, height;
+  float ptW, ptH;   // page size in PDF points (1/72 inch)
+};
+
+static const int SCAN_MAX_PAGES = 10;
+static const int SCAN_PREVIEW_W = 320;   // live preview: the 4:3 frame, unscaled shape
+static const int SCAN_PREVIEW_H = 240;
+static const unsigned long SCAN_PREVIEW_INTERVAL_MS = 1500;
+ScanPage scanPages[SCAN_MAX_PAGES];
+int scanPageCount = 0;
+String scanBaseName;                 // /ink/scans/scan-YYYYMMDD-HHMM, fixed at the first page
+ScanQuad scanQuad = {};              // last detected page, in preview pixels
+int scanQuadW = 0, scanQuadH = 0;    // size of the image scanQuad refers to
+uint8_t* scanPageBits = nullptr;     // page waiting for keep / retake
+int scanPageW = 0, scanPageH = 0;
+float scanPagePtW = 0, scanPagePtH = 0;
+const char* scanSizeName = "";
+String scanMessage;
+unsigned long lastScanPreviewAt = 0;
 
 enum WorkoutCategory { CAT_PUSH, CAT_BACK, CAT_LEGS };
 
@@ -464,7 +497,7 @@ int routineExerciseAt(WorkoutCategory category, int position);
 const char* categoryName(WorkoutCategory category);
 void scanBooks();
 void scanPhotos();
-bool initCamera();
+bool initCamera(framesize_t size = FRAMESIZE_SVGA);
 void stopCamera();
 bool capturePhoto();
 bool capturePreviewFrame();
@@ -498,6 +531,13 @@ String jsonEscape(const String& s);
 String readTextFile(const String& path, size_t maxBytes = 8192);
 bool writeTextFile(const String& path, const String& contents);
 void setupWebServer();
+void updateScanPreview();
+void handleScanInput(InputEvent ev);
+void drawScanLive();
+void drawScanReview();
+bool scanFinish();
+bool imageToEpaperBits(const uint8_t* px, int channels, int w, int h, uint8_t* out, int outW, int outH);
+void drawWrapped(const String& text, int x, int y, int maxChars, int lineHeight, int maxLines);
 bool timerActive();
 bool timerCounts();
 int64_t clockUs();
@@ -567,6 +607,11 @@ small{color:#555}.status{font-family:ui-monospace,monospace;background:#111;colo
   <div id="photos" class="row" style="margin-top:12px"></div>
 </div>
 <div class="card">
+  <h2>Scans</h2>
+  <small>Documents from Photos &gt; Scan, as PDF (one file per scan) and a BMP of each page.</small>
+  <div id="scans" style="margin-top:12px"></div>
+</div>
+<div class="card">
   <h2>Books</h2>
   <small>This prototype reader opens plain .txt books. Other files can be stored, but are not rendered yet.</small>
   <form method="POST" action="/upload" enctype="multipart/form-data">
@@ -587,6 +632,8 @@ async function refresh(){
     const g=await fetch('/api/goals').then(r=>r.text()); document.getElementById('goals').value=g;
     const b=await fetch('/api/books').then(r=>r.json());
     document.getElementById('books').innerHTML=b.length?b.map(x=>`<div>• ${escapeHtml(x)}</div>`).join(''):'No books uploaded yet.';
+    const sc=await fetch('/api/scans').then(r=>r.json());
+    document.getElementById('scans').innerHTML=sc.length?sc.map(x=>`<div><a href="/scan?name=${encodeURIComponent(x)}">${escapeHtml(x)}</a></div>`).join(''):'No scans yet.';
     const p=await fetch('/api/photos').then(r=>r.json());
     document.getElementById('photos').innerHTML=p.length?p.map(x=>`<a href="/photo?name=${encodeURIComponent(x)}" target="_blank" style="display:block;min-width:140px;text-decoration:none;color:#111"><img src="/photo?name=${encodeURIComponent(x)}" style="width:140px;height:105px;object-fit:cover;border:1px solid #333;border-radius:6px"><div>${escapeHtml(x)}</div></a>`).join(''):'No photos yet.';
   }catch(e){document.getElementById('status').textContent='Device connection lost.'}
@@ -723,10 +770,12 @@ void loop() {
     }
   }
 
+  updateScanPreview();
+
   // Timer: the timer screen redraws once a second (partial refresh of the digits only);
   // other screens redraw when the status-bar minute text changes.
   updateTimer();
-  if (timerActive() && currentScreen != SCREEN_CAMERA) {
+  if (timerActive() && currentScreen != SCREEN_CAMERA && currentScreen != SCREEN_SCAN) {
     if (currentScreen == SCREEN_TIMER_RUN) {
       long second = (long)((rtcTimer.mode == TIMER_STOPWATCH ? timerElapsedUs() : timerRemainingUs() + 999999) / 1000000);
       if (second != lastTimerSecond) {
@@ -841,6 +890,7 @@ void handleInput(InputEvent ev) {
   migratedFileCount = 0;  // the one-time "Moved N files" footer goes away on first input
   lastInputAt = millis();
   if (ev == INPUT_LONG_PRESS) {
+    if (scanPageCount) scanFinish();  // kept scan pages are saved, never lost
     stopCamera();
     enterDeepSleep();
     return;
@@ -1121,7 +1171,11 @@ void handleInput(InputEvent ev) {
         photoIndex = 0;
         currentScreen = SCREEN_GALLERY;
       } else if (ev == INPUT_DOWN) {
-        openSync(SCREEN_PHOTO_HUB);
+        currentScreen = SCREEN_SCAN;
+        scanMessage = "Line up the page in the frame";
+        photoBWValid = false;
+        lastScanPreviewAt = 0;
+        fullRefreshCountdown = min(fullRefreshCountdown, CAMERA_FULL_REFRESH_EVERY);
       } else if (ev == INPUT_LEFT) {
         goHome(HOME_PHOTOS);
       }
@@ -1202,6 +1256,12 @@ void handleInput(InputEvent ev) {
         if (selectedIndex == 2) reloadStorage();
         if (selectedIndex == 3) { currentScreen = SCREEN_ABOUT; selectedIndex = 0; }
       }
+      render(false);
+      break;
+
+    case SCREEN_SCAN:
+    case SCREEN_SCAN_REVIEW:
+      handleScanInput(ev);
       render(false);
       break;
 
@@ -2075,7 +2135,7 @@ void drawCurrentScreen() {
 
     case SCREEN_PHOTO_HUB: {
       drawHeader("PHOTOS");
-      drawWheel("CAMERA", "GALLERY", "PHONE SYNC", "EXIT", "PHOTO");
+      drawWheel("CAMERA", "GALLERY", "SCAN", "EXIT", "PHOTO");
       drawFooter("Push a direction to select");
       break;
     }
@@ -2159,6 +2219,14 @@ void drawCurrentScreen() {
       break;
     }
 
+    case SCREEN_SCAN:
+      drawScanLive();
+      break;
+
+    case SCREEN_SCAN_REVIEW:
+      drawScanReview();
+      break;
+
     case SCREEN_TIMER:
       drawTimerMenu();
       break;
@@ -2217,7 +2285,7 @@ void render(bool forceFull) {
   bool full = forceFull || !shownFrameValid || fullRefreshCountdown <= 0;
   if (full) {
     display.setFullWindow();
-    fullRefreshCountdown = currentScreen == SCREEN_CAMERA      ? CAMERA_FULL_REFRESH_EVERY
+    fullRefreshCountdown = currentScreen == SCREEN_CAMERA || currentScreen == SCREEN_SCAN ? CAMERA_FULL_REFRESH_EVERY
                            : currentScreen == SCREEN_TIMER_RUN ? TIMER_FULL_REFRESH_EVERY
                                                                : FULL_REFRESH_EVERY;
   } else {
@@ -2365,7 +2433,7 @@ bool mountSD() {
 }
 
 void makeInkDirs(fs::FS& fs) {
-  const char* dirs[] = {INK_DIR, DIR_BOOKS, DIR_BOOKMARKS, DIR_PHOTOS, DIR_THUMBS, DIR_WORKOUT};
+  const char* dirs[] = {INK_DIR, DIR_BOOKS, DIR_BOOKMARKS, DIR_PHOTOS, DIR_THUMBS, DIR_WORKOUT, DIR_SCANS};
   for (const char* d : dirs) fs.mkdir(d);
 }
 
@@ -3017,8 +3085,12 @@ void scanPhotos() {
   if (photoIndex >= photoCount) photoIndex = max(0, photoCount - 1);
 }
 
-bool initCamera() {
-  if (cameraInitialized) return true;
+// Photos use SVGA (800 x 600); the scanner uses UXGA (1600 x 1200). Switching size
+// restarts the camera so the frame buffer fits.
+framesize_t cameraFrameSize = FRAMESIZE_SVGA;
+bool initCamera(framesize_t size) {
+  if (cameraInitialized && cameraFrameSize == size) return true;
+  if (cameraInitialized) stopCamera();
 
   camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
@@ -3041,8 +3113,8 @@ bool initCamera() {
   config.pin_reset = -1;
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = psramFound() ? FRAMESIZE_SVGA : FRAMESIZE_VGA;
-  config.jpeg_quality = 12;
+  config.frame_size = psramFound() ? size : FRAMESIZE_VGA;
+  config.jpeg_quality = size == FRAMESIZE_UXGA ? 10 : 12;
   config.fb_count = 1;
   config.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
   config.grab_mode = CAMERA_GRAB_LATEST;
@@ -3055,6 +3127,7 @@ bool initCamera() {
   }
 
   cameraInitialized = true;
+  cameraFrameSize = size;
   // These defaults are intentionally conservative. If the physical camera ends
   // up upside down in the enclosure, set_vflip or set_hmirror can be changed here.
   sensor_t* sensor = esp_camera_sensor_get();
@@ -3072,14 +3145,14 @@ void stopCamera() {
   lastCameraPreviewAt = 0;
 }
 
-// Converts an RGB888 image into a 1-bit e-paper image (bit set = black) of outW x outH,
+// Converts an RGB888 (channels 3) or grey (channels 1) image into a 1-bit e-paper image (bit set = black) of outW x outH,
 // cropped to fill. Camera JPEGs come out flat and grey on e-paper, so the image is
 // 1) area-averaged down to luminance, 2) auto-levelled (darkest and brightest 0.5% clipped),
 // 3) given a gentle S-curve, 4) sharpened with an unsharp mask, and
 // 5) Atkinson dithered, which keeps highlights and shadows clean (it drops a quarter of
 // the error) and reads punchier on e-paper than Floyd-Steinberg or ordered dithering.
-bool rgbToEpaper(const uint8_t* rgb, int w, int h, uint8_t* out, int outW, int outH) {
-  if (!rgb || w <= 0 || h <= 0) return false;
+bool imageToEpaperBits(const uint8_t* px, int channels, int w, int h, uint8_t* out, int outW, int outH) {
+  if (!px || w <= 0 || h <= 0) return false;
   const int n = outW * outH;
   int16_t* lum = (int16_t*)ps_malloc(n * sizeof(int16_t));
   int16_t* blur = (int16_t*)ps_malloc(n * sizeof(int16_t));
@@ -3102,9 +3175,9 @@ bool rgbToEpaper(const uint8_t* rgb, int w, int h, uint8_t* out, int outW, int o
       int xa = (int)(x0 + x * sx), xb = max(xa + 1, (int)(x0 + (x + 1) * sx));
       uint32_t sum = 0, count = 0;
       for (int yy = ya; yy < yb && yy < h; yy++) {
-        const uint8_t* p = rgb + ((size_t)yy * w + xa) * 3;
-        for (int xx = xa; xx < xb && xx < w; xx++, p += 3) {
-          sum += 77 * p[0] + 150 * p[1] + 29 * p[2];  // Rec.601 luma, x256
+        const uint8_t* p = px + ((size_t)yy * w + xa) * channels;
+        for (int xx = xa; xx < xb && xx < w; xx++, p += channels) {
+          sum += channels == 1 ? 256 * p[0] : 77 * p[0] + 150 * p[1] + 29 * p[2];  // Rec.601 luma, x256
           count++;
         }
       }
@@ -3183,7 +3256,7 @@ bool rgbToEpaper(const uint8_t* rgb, int w, int h, uint8_t* out, int outW, int o
 bool imageToPhotoBW(const uint8_t* data, size_t len, pixformat_t format, int w, int h) {
   uint8_t* rgb = (uint8_t*)ps_malloc((size_t)w * h * 3);
   if (!rgb) return false;
-  bool ok = fmt2rgb888(data, len, format, rgb) && rgbToEpaper(rgb, w, h, photoBW, PHOTO_W, PHOTO_H);
+  bool ok = fmt2rgb888(data, len, format, rgb) && imageToEpaperBits(rgb, 3, w, h, photoBW, PHOTO_W, PHOTO_H);
   free(rgb);
   photoBWValid = ok;
   return ok;
@@ -3195,7 +3268,7 @@ bool frameToBW(camera_fb_t* fb) {
 }
 
 bool capturePreviewFrame() {
-  if (!cameraInitialized && !initCamera()) return false;
+  if (!initCamera()) return false;
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return false;
   bool ok = frameToBW(fb);
@@ -3257,7 +3330,7 @@ bool savePhotoBW(const String& name) {
 
 bool capturePhoto() {
   photoMessage = "Not saved: camera error";
-  if (!cameraInitialized && !initCamera()) return false;
+  if (!initCamera()) return false;
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return false;
 
@@ -3692,6 +3765,843 @@ void handleTimerInput(InputEvent ev) {
 }
 
 // -----------------------------------------------------------------------------
+// DOCUMENT SCANNER: PAGE DETECTION, PERSPECTIVE CORRECTION, CLEAN-UP
+// -----------------------------------------------------------------------------
+// The camera captures UXGA (1600 x 1200, the sensor's largest size). The page is found on
+// a quarter-size copy, then the full-size grey image is warped to an upright page and
+// thresholded against a local paper-brightness map straight into a 1-bit page, so no
+// warped grey copy is ever held. Pages are stored CCITT G4 compressed in a real PDF.
+
+// Decodes a camera JPEG to 8-bit grey at 1/1, 1/2, 1/4 or 1/8 scale. The RGB565 output is
+// converted to grey in place (each grey byte lands at or before the pixel it came from),
+// so a full UXGA frame needs 3.84 MB of PSRAM at the peak and 1.92 MB after.
+uint8_t* decodeJpegGray(const uint8_t* jpg, size_t len, esp_jpeg_image_scale_t scale, int& w, int& h) {
+  esp_jpeg_image_cfg_t cfg = {};
+  cfg.indata = (uint8_t*)jpg;
+  cfg.indata_size = len;
+  cfg.out_format = JPEG_IMAGE_FORMAT_RGB565;
+  cfg.out_scale = scale;
+  esp_jpeg_image_output_t info = {};
+  if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK) return nullptr;
+  w = info.width;
+  h = info.height;
+  size_t n = (size_t)w * h;
+  uint8_t* buf = (uint8_t*)ps_malloc(n * 2);
+  if (!buf) return nullptr;
+  cfg.outbuf = buf;
+  cfg.outbuf_size = n * 2;
+  cfg.priv.read = 0;
+  if (esp_jpeg_decode(&cfg, &info) != ESP_OK) {
+    free(buf);
+    return nullptr;
+  }
+  // Use the size the decoder reports for what it actually wrote (never larger than asked).
+  if (info.width && info.height && (size_t)info.width * info.height <= n) {
+    w = info.width;
+    h = info.height;
+    n = (size_t)w * h;
+  }
+  for (size_t i = 0; i < n; i++) {
+    uint16_t v = buf[2 * i] | (buf[2 * i + 1] << 8);  // RGB565, little-endian (no byte swap)
+    int r = (v >> 11) << 3, g = ((v >> 5) & 63) << 2, b = (v & 31) << 3;
+    buf[i] = (77 * r + 150 * g + 29 * b) >> 8;
+  }
+  uint8_t* shrunk = (uint8_t*)realloc(buf, n);
+  return shrunk ? shrunk : buf;
+}
+
+// Finds the page: the largest bright region after a blur and an Otsu threshold, with its
+// corners taken as the region's extreme points along the two diagonals. Works on a small
+// grey image (about 400 x 300); corners come back in that image's pixels.
+ScanQuad detectPage(const uint8_t* gray, int w, int h) {
+  ScanQuad q = {{0, (float)w - 1, (float)w - 1, 0}, {0, 0, (float)h - 1, (float)h - 1}, false};
+  int n = w * h;
+  uint8_t* img = (uint8_t*)ps_malloc(n);
+  int32_t* queue = (int32_t*)ps_malloc(n * sizeof(int32_t));
+  uint8_t* seen = (uint8_t*)ps_malloc(n);
+  if (!img || !queue || !seen) {
+    free(img);
+    free(queue);
+    free(seen);
+    return q;
+  }
+  // 3x3 box blur and histogram.
+  uint32_t hist[256] = {0};
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      int sum = 0, c = 0;
+      for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+          int xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          sum += gray[yy * w + xx];
+          c++;
+        }
+      img[y * w + x] = sum / c;
+      hist[img[y * w + x]]++;
+    }
+  }
+  // Otsu threshold.
+  double total = 0;
+  for (int i = 0; i < 256; i++) total += (double)i * hist[i];
+  double sumB = 0, best = -1;
+  uint32_t wB = 0;
+  int threshold = 128;
+  for (int t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (!wB) continue;
+    uint32_t wF = n - wB;
+    if (!wF) break;
+    sumB += (double)t * hist[t];
+    double mB = sumB / wB, mF = (total - sumB) / wF;
+    double between = (double)wB * wF * (mB - mF) * (mB - mF);
+    if (between > best) {
+      best = between;
+      threshold = t;
+    }
+  }
+  // Largest 4-connected bright region.
+  memset(seen, 0, n);
+  int bestStart = -1, bestSize = 0;
+  for (int start = 0; start < n; start++) {
+    if (seen[start] || img[start] <= threshold) continue;
+    int head = 0, tail = 0;
+    queue[tail++] = start;
+    seen[start] = 1;
+    while (head < tail) {
+      int p = queue[head++];
+      int x = p % w, y = p / w;
+      const int nb[4] = {x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1};
+      for (int k : nb) {
+        if (k >= 0 && !seen[k] && img[k] > threshold) {
+          seen[k] = 1;
+          queue[tail++] = k;
+        }
+      }
+    }
+    if (tail > bestSize) {
+      bestSize = tail;
+      bestStart = start;
+    }
+  }
+  if (bestStart >= 0 && bestSize > n / 10) {
+    // Walk the winning region again (marking it 2) and keep its diagonal extremes.
+    int head = 0, tail = 0;
+    queue[tail++] = bestStart;
+    seen[bestStart] = 2;
+    int minSum = INT32_MAX, maxSum = INT32_MIN, minDiff = INT32_MAX, maxDiff = INT32_MIN;
+    int tl = bestStart, br = bestStart, tr = bestStart, bl = bestStart;
+    while (head < tail) {
+      int p = queue[head++];
+      int x = p % w, y = p / w;
+      if (x + y < minSum) { minSum = x + y; tl = p; }
+      if (x + y > maxSum) { maxSum = x + y; br = p; }
+      if (x - y > maxDiff) { maxDiff = x - y; tr = p; }
+      if (x - y < minDiff) { minDiff = x - y; bl = p; }
+      const int nb[4] = {x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1};
+      for (int k : nb) {
+        if (k >= 0 && seen[k] == 1) {
+          seen[k] = 2;
+          queue[tail++] = k;
+        }
+      }
+    }
+    const int corners[4] = {tl, tr, br, bl};
+    ScanQuad found;
+    for (int i = 0; i < 4; i++) {
+      found.x[i] = corners[i] % w + 0.5f;
+      found.y[i] = corners[i] / w + 0.5f;
+    }
+    // Accept a convex quadrilateral covering at least 12% of the frame.
+    float area = 0;
+    bool convex = true;
+    for (int i = 0; i < 4; i++) {
+      int j = (i + 1) % 4, k = (i + 2) % 4;
+      area += found.x[i] * found.y[j] - found.x[j] * found.y[i];
+      float cross = (found.x[j] - found.x[i]) * (found.y[k] - found.y[j]) - (found.y[j] - found.y[i]) * (found.x[k] - found.x[j]);
+      if (cross <= 0) convex = false;
+    }
+    if (convex && fabsf(area) / 2 > 0.12f * n) {
+      found.found = true;
+      q = found;
+    }
+  }
+  free(img);
+  free(queue);
+  free(seen);
+  return q;
+}
+
+// Page shape: A4 or US Letter when the detected sides are within 7% of it, else as found.
+// Returns height / width of the page; landscape pages give values below 1.
+float scanPageRatio(const ScanQuad& q, const char*& sizeName) {
+  auto len = [&](int a, int b) { return sqrtf(sq(q.x[a] - q.x[b]) + sq(q.y[a] - q.y[b])); };
+  float w = (len(0, 1) + len(3, 2)) / 2, h = (len(0, 3) + len(1, 2)) / 2;
+  float r = h / max(1.0f, w);
+  const float a4 = 297.0f / 210.0f, letter = 11.0f / 8.5f;
+  struct { float ratio; const char* name; } sizes[4] = {{a4, "A4"}, {letter, "Letter"}, {1 / a4, "A4 landscape"}, {1 / letter, "Letter landscape"}};
+  for (auto& s : sizes) {
+    if (fabsf(r - s.ratio) / s.ratio < 0.07f) {
+      sizeName = s.name;
+      return s.ratio;
+    }
+  }
+  sizeName = "as found";
+  return r;
+}
+
+// Solves the 3x3 homography taking (0,0) (W,0) (W,H) (0,H) to the quad's corners.
+bool scanHomography(const ScanQuad& q, float W, float H, double m[9]) {
+  const double src[4][2] = {{0, 0}, {W, 0}, {W, H}, {0, H}};
+  double A[8][9];
+  for (int i = 0; i < 4; i++) {
+    double x = src[i][0], y = src[i][1], u = q.x[i], v = q.y[i];
+    double r1[9] = {x, y, 1, 0, 0, 0, -u * x, -u * y, u};
+    double r2[9] = {0, 0, 0, x, y, 1, -v * x, -v * y, v};
+    memcpy(A[2 * i], r1, sizeof(r1));
+    memcpy(A[2 * i + 1], r2, sizeof(r2));
+  }
+  for (int c = 0; c < 8; c++) {  // Gaussian elimination with partial pivoting
+    int pivot = c;
+    for (int r = c + 1; r < 8; r++) if (fabs(A[r][c]) > fabs(A[pivot][c])) pivot = r;
+    if (fabs(A[pivot][c]) < 1e-12) return false;
+    for (int k = 0; k < 9; k++) std::swap(A[c][k], A[pivot][k]);
+    for (int r = 0; r < 8; r++) {
+      if (r == c) continue;
+      double f = A[r][c] / A[c][c];
+      for (int k = c; k < 9; k++) A[r][k] -= f * A[c][k];
+    }
+  }
+  for (int i = 0; i < 8; i++) m[i] = A[i][8] / A[i][i];
+  m[8] = 1;
+  return true;
+}
+
+// Paper brightness per 32 x 32 block: the mean of the block's brighter half, smoothed.
+// Ink then counts as "noticeably darker than the paper around it", which copes with
+// shadows and uneven light much better than one global threshold.
+static const int SCAN_BG_BLOCK = 32;
+uint8_t* scanBackground(const uint8_t* gray, int w, int h, int& gw, int& gh) {
+  gw = (w + SCAN_BG_BLOCK - 1) / SCAN_BG_BLOCK;
+  gh = (h + SCAN_BG_BLOCK - 1) / SCAN_BG_BLOCK;
+  uint8_t* grid = (uint8_t*)ps_malloc(gw * gh);
+  uint8_t* tmp = (uint8_t*)ps_malloc(gw * gh);
+  if (!grid || !tmp) {
+    free(grid);
+    free(tmp);
+    return nullptr;
+  }
+  for (int by = 0; by < gh; by++) {
+    for (int bx = 0; bx < gw; bx++) {
+      int x0 = bx * SCAN_BG_BLOCK, y0 = by * SCAN_BG_BLOCK;
+      int x1 = min(w, x0 + SCAN_BG_BLOCK), y1 = min(h, y0 + SCAN_BG_BLOCK);
+      uint32_t sum = 0, count = 0;
+      for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) sum += gray[y * w + x], count++;
+      int mean = sum / max((uint32_t)1, count);
+      uint32_t bsum = 0, bcount = 0;
+      for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++)
+          if (gray[y * w + x] >= mean) bsum += gray[y * w + x], bcount++;
+      grid[by * gw + bx] = bcount ? bsum / bcount : mean;
+    }
+  }
+  // A block full of ink reads darker than real paper: take the max of each 3x3 neighbourhood,
+  // then average, so text-heavy blocks borrow the paper level from their neighbours.
+  for (int pass = 0; pass < 2; pass++) {
+    for (int y = 0; y < gh; y++) {
+      for (int x = 0; x < gw; x++) {
+        int best = 0, sum = 0, c = 0;
+        for (int dy = -1; dy <= 1; dy++)
+          for (int dx = -1; dx <= 1; dx++) {
+            int xx = x + dx, yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+            int v = grid[yy * gw + xx];
+            best = max(best, v);
+            sum += v;
+            c++;
+          }
+        tmp[y * gw + x] = pass == 0 ? best : sum / c;
+      }
+    }
+    memcpy(grid, tmp, gw * gh);
+  }
+  free(tmp);
+  return grid;
+}
+
+// Warps the quad to an upright W x H page and thresholds it into 1-bit (1 = black).
+bool scanWarp(const uint8_t* gray, int w, int h, const ScanQuad& q, int W, int H, uint8_t* bits) {
+  double m[9];
+  if (!scanHomography(q, W, H, m)) return false;
+  int gw, gh;
+  uint8_t* bg = scanBackground(gray, w, h, gw, gh);
+  if (!bg) return false;
+  int rowBytes = (W + 7) / 8;
+  memset(bits, 0, (size_t)rowBytes * H);
+  for (int y = 0; y < H; y++) {
+    for (int x = 0; x < W; x++) {
+      double d = m[6] * (x + 0.5) + m[7] * (y + 0.5) + m[8];
+      float sx = (m[0] * (x + 0.5) + m[1] * (y + 0.5) + m[2]) / d - 0.5f;
+      float sy = (m[3] * (x + 0.5) + m[4] * (y + 0.5) + m[5]) / d - 0.5f;
+      if (sx < 0 || sy < 0 || sx > w - 1.001f || sy > h - 1.001f) continue;
+      int ix = (int)sx, iy = (int)sy;
+      float fx = sx - ix, fy = sy - iy;
+      const uint8_t* p = gray + iy * w + ix;
+      float g = (p[0] * (1 - fx) + p[1] * fx) * (1 - fy) + (p[w] * (1 - fx) + p[w + 1] * fx) * fy;
+      float bx = constrain(sx / SCAN_BG_BLOCK - 0.5f, 0.0f, gw - 1.001f), by = constrain(sy / SCAN_BG_BLOCK - 0.5f, 0.0f, gh - 1.001f);
+      int jx = min((int)bx, gw - 2 < 0 ? 0 : gw - 2), jy = min((int)by, gh - 2 < 0 ? 0 : gh - 2);
+      float ux = gw > 1 ? bx - jx : 0, uy = gh > 1 ? by - jy : 0;
+      const uint8_t* b = bg + jy * gw + jx;
+      int bxs = gw > 1 ? 1 : 0, bys = gh > 1 ? gw : 0;
+      float paper = (b[0] * (1 - ux) + b[bxs] * ux) * (1 - uy) + (b[bys] * (1 - ux) + b[bys + bxs] * ux) * uy;
+      // 0.75 keeps small print whole without bloating it (0.80 thickened strokes and 0.65
+      // broke letters on blurred test pages).
+      if (g < paper * 0.75f - 4) bits[y * rowBytes + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  free(bg);
+  // Clear a thin margin: the corners sit on the paper's edge, so the edge itself or its
+  // shadow would otherwise show as a line along the border.
+  int margin = max(4, W / 80);
+  for (int y = 0; y < H; y++) {
+    for (int x = 0; x < W; x++) {
+      if (y >= margin && y < H - margin && x == margin) x = W - margin;
+      if (x >= W) break;
+      bits[y * rowBytes + (x >> 3)] &= ~(0x80 >> (x & 7));
+    }
+  }
+  // Remove lone black specks (no black neighbour in the 3x3 around them).
+  for (int y = 1; y < H - 1; y++) {
+    for (int x = 1; x < W - 1; x++) {
+      auto black = [&](int xx, int yy) { return (bits[yy * rowBytes + (xx >> 3)] >> (7 - (xx & 7))) & 1; };
+      if (!black(x, y)) continue;
+      int nbs = black(x - 1, y - 1) + black(x, y - 1) + black(x + 1, y - 1) + black(x - 1, y) + black(x + 1, y) +
+                black(x - 1, y + 1) + black(x, y + 1) + black(x + 1, y + 1);
+      if (!nbs) bits[y * rowBytes + (x >> 3)] &= ~(0x80 >> (x & 7));
+    }
+  }
+  return true;
+}
+
+// -----------------------------------------------------------------------------
+// CCITT GROUP 4 (T.6) ENCODER
+// -----------------------------------------------------------------------------
+struct G4Code { uint16_t code; uint8_t len; };
+// Terminating codes for runs 0-63, then make-up codes for 64-1728 (index 63 + run/64).
+static const G4Code G4_WHITE[] = {
+  {0x35, 8}, {0x7, 6}, {0x7, 4}, {0x8, 4}, {0xB, 4}, {0xC, 4}, {0xE, 4}, {0xF, 4}, {0x13, 5}, {0x14, 5}, {0x7, 5},
+  {0x8, 5}, {0x8, 6}, {0x3, 6}, {0x34, 6}, {0x35, 6}, {0x2A, 6}, {0x2B, 6}, {0x27, 7}, {0xC, 7}, {0x8, 7}, {0x17, 7},
+  {0x3, 7}, {0x4, 7}, {0x28, 7}, {0x2B, 7}, {0x13, 7}, {0x24, 7}, {0x18, 7}, {0x2, 8}, {0x3, 8}, {0x1A, 8}, {0x1B, 8},
+  {0x12, 8}, {0x13, 8}, {0x14, 8}, {0x15, 8}, {0x16, 8}, {0x17, 8}, {0x28, 8}, {0x29, 8}, {0x2A, 8}, {0x2B, 8},
+  {0x2C, 8}, {0x2D, 8}, {0x4, 8}, {0x5, 8}, {0xA, 8}, {0xB, 8}, {0x52, 8}, {0x53, 8}, {0x54, 8}, {0x55, 8}, {0x24, 8},
+  {0x25, 8}, {0x58, 8}, {0x59, 8}, {0x5A, 8}, {0x5B, 8}, {0x4A, 8}, {0x4B, 8}, {0x32, 8}, {0x33, 8}, {0x34, 8},
+  // make-up 64 .. 1728
+  {0x1B, 5}, {0x12, 5}, {0x17, 6}, {0x37, 7}, {0x36, 8}, {0x37, 8}, {0x64, 8}, {0x65, 8}, {0x68, 8}, {0x67, 8},
+  {0xCC, 9}, {0xCD, 9}, {0xD2, 9}, {0xD3, 9}, {0xD4, 9}, {0xD5, 9}, {0xD6, 9}, {0xD7, 9}, {0xD8, 9}, {0xD9, 9},
+  {0xDA, 9}, {0xDB, 9}, {0x98, 9}, {0x99, 9}, {0x9A, 9}, {0x18, 6}, {0x9B, 9},
+};
+static const G4Code G4_BLACK[] = {
+  {0x37, 10}, {0x2, 3}, {0x3, 2}, {0x2, 2}, {0x3, 3}, {0x3, 4}, {0x2, 4}, {0x3, 5}, {0x5, 6}, {0x4, 6}, {0x4, 7},
+  {0x5, 7}, {0x7, 7}, {0x4, 8}, {0x7, 8}, {0x18, 9}, {0x17, 10}, {0x18, 10}, {0x8, 10}, {0x67, 11}, {0x68, 11},
+  {0x6C, 11}, {0x37, 11}, {0x28, 11}, {0x17, 11}, {0x18, 11}, {0xCA, 12}, {0xCB, 12}, {0xCC, 12}, {0xCD, 12},
+  {0x68, 12}, {0x69, 12}, {0x6A, 12}, {0x6B, 12}, {0xD2, 12}, {0xD3, 12}, {0xD4, 12}, {0xD5, 12}, {0xD6, 12},
+  {0xD7, 12}, {0x6C, 12}, {0x6D, 12}, {0xDA, 12}, {0xDB, 12}, {0x54, 12}, {0x55, 12}, {0x56, 12}, {0x57, 12},
+  {0x64, 12}, {0x65, 12}, {0x52, 12}, {0x53, 12}, {0x24, 12}, {0x37, 12}, {0x38, 12}, {0x27, 12}, {0x28, 12},
+  {0x58, 12}, {0x59, 12}, {0x2B, 12}, {0x2C, 12}, {0x5A, 12}, {0x66, 12}, {0x67, 12},
+  // make-up 64 .. 1728
+  {0xF, 10}, {0xC8, 12}, {0xC9, 12}, {0x5B, 12}, {0x33, 12}, {0x34, 12}, {0x35, 12}, {0x6C, 13}, {0x6D, 13},
+  {0x4A, 13}, {0x4B, 13}, {0x4C, 13}, {0x4D, 13}, {0x72, 13}, {0x73, 13}, {0x74, 13}, {0x75, 13}, {0x76, 13},
+  {0x77, 13}, {0x52, 13}, {0x53, 13}, {0x54, 13}, {0x55, 13}, {0x5A, 13}, {0x5B, 13}, {0x64, 13}, {0x65, 13},
+};
+// Extended make-up codes 1792 .. 2560, shared by both colours.
+static const G4Code G4_EXTENDED[] = {
+  {0x8, 11}, {0xC, 11}, {0xD, 11}, {0x12, 12}, {0x13, 12}, {0x14, 12}, {0x15, 12}, {0x16, 12}, {0x17, 12},
+  {0x1C, 12}, {0x1D, 12}, {0x1E, 12}, {0x1F, 12},
+};
+// Vertical mode codes for b1 - a1 = -3 .. 3 (VR3 .. VL3).
+static const G4Code G4_VERTICAL[7] = {{0x3, 7}, {0x3, 6}, {0x3, 3}, {0x1, 1}, {0x2, 3}, {0x2, 6}, {0x2, 7}};
+
+struct BitWriter {
+  uint8_t* buf;
+  size_t cap, len;
+  uint32_t acc;
+  int nbits;
+  bool overflow;
+  void put(uint32_t code, int n) {
+    acc = (acc << n) | (code & ((1u << n) - 1));
+    nbits += n;
+    while (nbits >= 8) {
+      nbits -= 8;
+      if (len < cap) buf[len++] = (uint8_t)(acc >> nbits);
+      else overflow = true;
+    }
+  }
+  void flush() {
+    if (nbits > 0) put(0, 8 - nbits);
+  }
+};
+
+void g4PutRun(BitWriter& bw, int run, bool black) {
+  const G4Code* t = black ? G4_BLACK : G4_WHITE;
+  while (run >= 2624) {
+    bw.put(G4_EXTENDED[12].code, G4_EXTENDED[12].len);  // 2560
+    run -= 2560;
+  }
+  if (run >= 64) {
+    int mk = run / 64 * 64;
+    if (mk >= 1792) bw.put(G4_EXTENDED[(mk - 1792) / 64].code, G4_EXTENDED[(mk - 1792) / 64].len);
+    else bw.put(t[63 + mk / 64].code, t[63 + mk / 64].len);
+    run -= mk;
+  }
+  bw.put(t[run].code, t[run].len);
+}
+
+inline int g4Pixel(const uint8_t* row, int x) { return (row[x >> 3] >> (7 - (x & 7))) & 1; }
+
+// First position at or after start whose colour differs from colour (or width).
+int g4FindDiff(const uint8_t* row, int start, int width, int colour) {
+  int x = start;
+  while (x < width && g4Pixel(row, x) == colour) x++;
+  return x;
+}
+
+// Encodes a 1-bit image (rows of (width+7)/8 bytes, 1 = black) as CCITT G4 (K = -1).
+// Returns the number of bytes written, or 0 if out was too small.
+size_t g4Encode(const uint8_t* bits, int width, int height, uint8_t* out, size_t cap) {
+  int rowBytes = (width + 7) / 8;
+  uint8_t* white = (uint8_t*)calloc(rowBytes, 1);  // the imaginary all-white line above the page
+  if (!white) return 0;
+  BitWriter bw = {out, cap, 0, 0, 0, false};
+  for (int y = 0; y < height; y++) {
+    const uint8_t* cur = bits + (size_t)y * rowBytes;
+    const uint8_t* ref = y ? cur - rowBytes : white;
+    int a0 = 0;
+    int a1 = g4Pixel(cur, 0) ? 0 : g4FindDiff(cur, 0, width, 0);
+    int b1 = g4Pixel(ref, 0) ? 0 : g4FindDiff(ref, 0, width, 0);
+    for (;;) {
+      int b2 = b1 < width ? g4FindDiff(ref, b1, width, g4Pixel(ref, b1)) : width;
+      if (b2 >= a1) {
+        int d = b1 - a1;
+        if (d < -3 || d > 3) {  // horizontal mode
+          int a2 = a1 < width ? g4FindDiff(cur, a1, width, g4Pixel(cur, a1)) : width;
+          bw.put(0x1, 3);
+          bool startBlack = (a0 + a1 != 0) && g4Pixel(cur, a0);
+          g4PutRun(bw, a1 - a0, startBlack);
+          g4PutRun(bw, a2 - a1, !startBlack);
+          a0 = a2;
+        } else {  // vertical mode
+          bw.put(G4_VERTICAL[d + 3].code, G4_VERTICAL[d + 3].len);
+          a0 = a1;
+        }
+      } else {  // pass mode
+        bw.put(0x1, 4);
+        a0 = b2;
+      }
+      if (a0 >= width) break;
+      int colour = g4Pixel(cur, a0);
+      a1 = g4FindDiff(cur, a0, width, colour);
+      b1 = g4FindDiff(ref, a0, width, !colour);
+      b1 = g4FindDiff(ref, b1, width, colour);
+    }
+  }
+  bw.put(0x001, 12);  // EOFB
+  bw.put(0x001, 12);
+  bw.flush();
+  free(white);
+  return bw.overflow ? 0 : bw.len;
+}
+
+// -----------------------------------------------------------------------------
+// PDF 1.4 AND BMP WRITERS
+// -----------------------------------------------------------------------------
+size_t pdfPrint(File& f, size_t& pos, const String& s) {
+  size_t n = f.print(s);
+  pos += n;
+  return n;
+}
+
+// Writes the pages as one PDF: each page is an image XObject (1-bit DeviceGray,
+// CCITTFaxDecode K -1) drawn over the whole page. Object 1 is the catalog, 2 the page tree,
+// 3 the document info, then three objects per page (page, contents, image).
+bool writeScanPdf(fs::FS& fs, const String& path, const ScanPage* pages, int count, const String& created) {
+  File f = fs.open(path, FILE_WRITE);
+  if (!f) return false;
+  const int objects = 3 + 3 * count;
+  std::vector<size_t> offset(objects + 1, 0);
+  size_t pos = 0;
+  pdfPrint(f, pos, "%PDF-1.4\n");
+  const uint8_t binaryMark[] = {'%', 0xE2, 0xE3, 0xCF, 0xD3, '\n'};
+  pos += f.write(binaryMark, sizeof(binaryMark));
+  for (int i = 0; i < count; i++) {
+    const ScanPage& p = pages[i];
+    int pageObj = 4 + 3 * i, contentObj = pageObj + 1, imageObj = pageObj + 2;
+    char num[48];
+    auto fmt = [&](float v) { snprintf(num, sizeof(num), "%.2f", v); return String(num); };
+    offset[pageObj] = pos;
+    pdfPrint(f, pos, String(pageObj) + " 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + fmt(p.ptW) + " " + fmt(p.ptH) +
+                     "] /Resources << /XObject << /Im0 " + imageObj + " 0 R >> >> /Contents " + contentObj + " 0 R >>\nendobj\n");
+    String content = "q " + fmt(p.ptW) + " 0 0 " + fmt(p.ptH) + " 0 0 cm /Im0 Do Q\n";
+    offset[contentObj] = pos;
+    pdfPrint(f, pos, String(contentObj) + " 0 obj\n<< /Length " + content.length() + " >>\nstream\n" + content + "endstream\nendobj\n");
+    offset[imageObj] = pos;
+    pdfPrint(f, pos, String(imageObj) + " 0 obj\n<< /Type /XObject /Subtype /Image /Width " + p.width + " /Height " + p.height +
+                     " /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns " +
+                     p.width + " /Rows " + p.height + " /BlackIs1 false >> /Length " + (unsigned long)p.g4Len + " >>\nstream\n");
+    if (f.write(p.g4, p.g4Len) != p.g4Len) {
+      f.close();
+      fs.remove(path);
+      return false;
+    }
+    pos += p.g4Len;
+    pdfPrint(f, pos, "\nendstream\nendobj\n");
+  }
+  offset[2] = pos;
+  String kids;
+  for (int i = 0; i < count; i++) kids += String(4 + 3 * i) + " 0 R ";
+  pdfPrint(f, pos, "2 0 obj\n<< /Type /Pages /Kids [" + kids + "] /Count " + count + " >>\nendobj\n");
+  offset[3] = pos;
+  pdfPrint(f, pos, "3 0 obj\n<< /Producer (Ink Handheld " INK_VERSION ") /Title (Scan)" +
+                   (created.length() ? " /CreationDate (D:" + created + ")" : String("")) + " >>\nendobj\n");
+  offset[1] = pos;
+  pdfPrint(f, pos, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+  size_t xref = pos;
+  pdfPrint(f, pos, "xref\n0 " + String(objects + 1) + "\n0000000000 65535 f \n");
+  for (int i = 1; i <= objects; i++) {
+    char line[24];
+    snprintf(line, sizeof(line), "%010lu 00000 n \n", (unsigned long)offset[i]);
+    pdfPrint(f, pos, line);
+  }
+  pdfPrint(f, pos, "trailer\n<< /Size " + String(objects + 1) + " /Root 1 0 R /Info 3 0 R >>\nstartxref\n" + String((unsigned long)xref) + "\n%%EOF\n");
+  bool ok = f.size() == pos;
+  f.close();
+  return ok;
+}
+
+// A 1-bit BMP of the page (white = palette 0, black = palette 1), rows bottom-up.
+bool writeScanBmp(fs::FS& fs, const String& path, const uint8_t* bits, int width, int height) {
+  File f = fs.open(path, FILE_WRITE);
+  if (!f) return false;
+  int rowBytes = (width + 7) / 8, stride = (rowBytes + 3) & ~3;
+  uint32_t dataSize = (uint32_t)stride * height, offBits = 14 + 40 + 8, fileSize = offBits + dataSize;
+  uint8_t hdr[62] = {'B', 'M'};
+  auto put32 = [&](int at, uint32_t v) { for (int i = 0; i < 4; i++) hdr[at + i] = v >> (8 * i); };
+  auto put16 = [&](int at, uint16_t v) { hdr[at] = v; hdr[at + 1] = v >> 8; };
+  put32(2, fileSize);
+  put32(10, offBits);
+  put32(14, 40);
+  put32(18, width);
+  put32(22, height);
+  put16(26, 1);
+  put16(28, 1);
+  put32(34, dataSize);
+  put32(38, 5669);  // 144 dpi in pixels per metre, a nominal value
+  put32(42, 5669);
+  put32(46, 2);
+  // palette: 0 = white, 1 = black (BGRA)
+  hdr[54] = hdr[55] = hdr[56] = 0xFF;
+  bool ok = f.write(hdr, sizeof(hdr)) == sizeof(hdr);
+  uint8_t* row = (uint8_t*)calloc(stride, 1);
+  for (int y = height - 1; ok && y >= 0; y--) {
+    memcpy(row, bits + (size_t)y * rowBytes, rowBytes);
+    ok = f.write(row, stride) == (size_t)stride;
+  }
+  free(row);
+  f.close();
+  if (!ok) fs.remove(path);
+  return ok;
+}
+
+// -----------------------------------------------------------------------------
+// DOCUMENT SCANNER: SCREENS AND FILES
+// -----------------------------------------------------------------------------
+
+// PDF CreationDate and file stamp from the local clock, or "" when the clock is not set.
+String scanTimestamp(bool forPdf) {
+  time_t now = time(nullptr);
+  if (now < 1700000000) return "";
+  time_t local = now - (time_t)timezoneOffsetMinutes * 60;
+  struct tm t;
+  gmtime_r(&local, &t);
+  char buf[24];
+  if (forPdf) strftime(buf, sizeof(buf), "%Y%m%d%H%M%S", &t);
+  else strftime(buf, sizeof(buf), "%Y%m%d-%H%M", &t);
+  return String(buf);
+}
+
+String nextScanBaseName() {
+  storageFS->mkdir(DIR_SCANS);
+  String stamp = scanTimestamp(false);
+  String base = String(DIR_SCANS "/scan-") + (stamp.length() ? stamp : String("nodate"));
+  String candidate = base;
+  for (int n = 2; storageFS->exists(candidate + ".pdf") || storageFS->exists(candidate + "-p1.bmp"); n++) candidate = base + "-" + n;
+  return candidate;
+}
+
+void freeScanPages() {
+  for (int i = 0; i < scanPageCount; i++) free(scanPages[i].g4);
+  scanPageCount = 0;
+  free(scanPageBits);
+  scanPageBits = nullptr;
+  scanBaseName = "";
+}
+
+// Grabs one frame and runs page detection on a quarter-size grey copy; also leaves an
+// e-paper preview of it in photoBW.
+bool scanPreviewFrame() {
+  if (!initCamera(FRAMESIZE_UXGA)) return false;
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) return false;
+  int w, h;
+  uint8_t* gray = decodeJpegGray(fb->buf, fb->len, JPEG_IMAGE_SCALE_1_4, w, h);
+  esp_camera_fb_return(fb);
+  if (!gray) return false;
+  scanQuad = detectPage(gray, w, h);
+  scanQuadW = w;
+  scanQuadH = h;
+  bool ok = imageToEpaperBits(gray, 1, w, h, photoBW, SCAN_PREVIEW_W, SCAN_PREVIEW_H);
+  free(gray);
+  photoBWValid = ok;
+  return ok;
+}
+
+// Shows "Working..." while the page is processed (a few seconds).
+void scanShowBusy(const char* what) {
+  scanMessage = what;
+  render(false);
+}
+
+// Captures the page at full size, warps and cleans it, and shows it for review.
+bool scanCapture() {
+  if (scanPageCount >= SCAN_MAX_PAGES) {
+    scanMessage = "Page limit reached: finish this PDF";
+    return false;
+  }
+  scanShowBusy("Capturing...");
+  if (!initCamera(FRAMESIZE_UXGA)) { scanMessage = "Camera error"; return false; }
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) { scanMessage = "Camera error"; return false; }
+  int w, h;
+  uint8_t* gray = decodeJpegGray(fb->buf, fb->len, JPEG_IMAGE_SCALE_0, w, h);
+  esp_camera_fb_return(fb);
+  if (!gray) { scanMessage = "Not enough memory to decode"; return false; }
+  scanShowBusy("Finding the page...");
+
+  // Detect on a quarter-size box-filtered copy of the same frame.
+  int sw = w / 4, sh = h / 4;
+  uint8_t* small = (uint8_t*)ps_malloc(sw * sh);
+  if (!small) { free(gray); scanMessage = "Out of memory"; return false; }
+  for (int y = 0; y < sh; y++)
+    for (int x = 0; x < sw; x++) {
+      int sum = 0;
+      for (int dy = 0; dy < 4; dy++)
+        for (int dx = 0; dx < 4; dx++) sum += gray[(y * 4 + dy) * w + x * 4 + dx];
+      small[y * sw + x] = sum / 16;
+    }
+  ScanQuad q = detectPage(small, sw, sh);
+  free(small);
+  scanQuad = q;
+  scanQuadW = sw;
+  scanQuadH = sh;
+  ScanQuad full = q;
+  for (int i = 0; i < 4; i++) {
+    full.x[i] = q.x[i] * w / sw;
+    full.y[i] = q.y[i] * h / sh;
+  }
+
+  // Output size: the page's longer side gets about 1.25x the pixels it covers in the
+  // photo (no point inventing more), between 800 and 1700 px; width a multiple of 8.
+  float ratio = scanPageRatio(full, scanSizeName);
+  auto edge = [&](int a, int b) { return sqrtf(sq(full.x[a] - full.x[b]) + sq(full.y[a] - full.y[b])); };
+  float longest = max(max(edge(0, 1), edge(3, 2)), max(edge(0, 3), edge(1, 2)));
+  int longSide = constrain((int)(longest * 1.25f), 800, 1700);
+  int W = ratio >= 1 ? (int)(longSide / ratio) : longSide;
+  int H = ratio >= 1 ? longSide : (int)(longSide * ratio);
+  W = (W + 7) / 8 * 8;
+  free(scanPageBits);
+  scanPageBits = (uint8_t*)ps_malloc((size_t)W / 8 * H);
+  if (!scanPageBits) { free(gray); scanMessage = "Out of memory"; return false; }
+  scanShowBusy("Straightening and cleaning...");
+  bool ok = scanWarp(gray, w, h, full, W, H, scanPageBits);
+  free(gray);
+  if (!ok) { scanMessage = "Could not straighten the page"; return false; }
+  scanPageW = W;
+  scanPageH = H;
+  // A4 / Letter pages get their real size; other shapes keep A4's width.
+  if (!strcmp(scanSizeName, "A4")) { scanPagePtW = 595.28f; scanPagePtH = 841.89f; }
+  else if (!strcmp(scanSizeName, "A4 landscape")) { scanPagePtW = 841.89f; scanPagePtH = 595.28f; }
+  else if (!strcmp(scanSizeName, "Letter")) { scanPagePtW = 612; scanPagePtH = 792; }
+  else if (!strcmp(scanSizeName, "Letter landscape")) { scanPagePtW = 792; scanPagePtH = 612; }
+  else { scanPagePtW = 595.28f; scanPagePtH = 595.28f * H / W; }
+  scanMessage = q.found ? "" : "No page edges found: whole frame used";
+  return true;
+}
+
+// Keeps the reviewed page: compresses it into the PDF's page list and saves its BMP.
+bool scanKeepPage() {
+  if (!scanPageBits) return false;
+  if (!scanBaseName.length()) scanBaseName = nextScanBaseName();
+  size_t rawLen = (size_t)scanPageW / 8 * scanPageH;
+  uint8_t* g4 = (uint8_t*)ps_malloc(rawLen + rawLen / 2 + 64);
+  size_t len = g4 ? g4Encode(scanPageBits, scanPageW, scanPageH, g4, rawLen + rawLen / 2 + 64) : 0;
+  if (!len) {
+    free(g4);
+    scanMessage = "Out of memory compressing the page";
+    return false;
+  }
+  uint8_t* fit = (uint8_t*)realloc(g4, len);
+  ScanPage& p = scanPages[scanPageCount++];
+  p = {fit ? fit : g4, len, scanPageW, scanPageH, scanPagePtW, scanPagePtH};
+  bool bmp = writeScanBmp(*storageFS, scanBaseName + "-p" + scanPageCount + ".bmp", scanPageBits, scanPageW, scanPageH);
+  storageFault = !bmp;
+  free(scanPageBits);
+  scanPageBits = nullptr;
+  scanMessage = String("Page ") + scanPageCount + " kept" + (bmp ? "" : " (BMP not saved)");
+  return true;
+}
+
+// Writes all kept pages into one PDF.
+bool scanFinish() {
+  if (!scanPageCount) return false;
+  scanShowBusy("Writing PDF...");
+  String path = scanBaseName + ".pdf";
+  bool ok = writeScanPdf(*storageFS, path, scanPages, scanPageCount, scanTimestamp(true));
+  storageFault = !ok;
+  int pages = scanPageCount;
+  freeScanPages();
+  int slash = path.lastIndexOf('/');
+  scanMessage = ok ? "Saved " + path.substring(slash + 1) + " (" + pages + (pages == 1 ? " page)" : " pages)") : String("PDF not saved");
+  return ok;
+}
+
+void leaveScanner() {
+  if (scanPageCount) scanFinish();  // never lose kept pages
+  free(scanPageBits);
+  scanPageBits = nullptr;
+  stopCamera();
+  currentScreen = SCREEN_PHOTO_HUB;
+}
+
+// Live view: the frame on the left with the detected page outlined, status on the right.
+void drawScanLive() {
+  if (photoBWValid) ui.drawBitmap(0, 0, photoBW, SCAN_PREVIEW_W, SCAN_PREVIEW_H, GxEPD_BLACK);
+  else {
+    ui.setCursor(40, 112);
+    ui.print("Starting camera...");
+  }
+  if (photoBWValid && scanQuad.found && scanQuadW) {
+    float sx = (float)SCAN_PREVIEW_W / scanQuadW, sy = (float)SCAN_PREVIEW_H / scanQuadH;
+    for (int i = 0; i < 4; i++) {
+      int j = (i + 1) % 4;
+      int x0 = scanQuad.x[i] * sx, y0 = scanQuad.y[i] * sy, x1 = scanQuad.x[j] * sx, y1 = scanQuad.y[j] * sy;
+      // White line with black edges so it shows on any background.
+      for (int o = -2; o <= 2; o++) {
+        uint16_t c = (o == -2 || o == 2) ? GxEPD_BLACK : GxEPD_WHITE;
+        ui.drawLine(x0 + o, y0, x1 + o, y1, c);
+        ui.drawLine(x0, y0 + o, x1, y1 + o, c);
+      }
+      ui.fillCircle(x0, y0, 5, GxEPD_BLACK);
+      ui.fillCircle(x0, y0, 3, GxEPD_WHITE);
+    }
+  }
+  // Right panel.
+  int px = SCAN_PREVIEW_W + 6;
+  ui.fillRect(SCAN_PREVIEW_W, 0, UI_W - SCAN_PREVIEW_W, UI_H, GxEPD_WHITE);
+  ui.drawFastVLine(SCAN_PREVIEW_W, 0, UI_H, GxEPD_BLACK);
+  ui.setTextSize(2);
+  ui.setCursor(px, 8);
+  ui.print("SCAN");
+  ui.setTextSize(1);
+  ui.setCursor(px, 34);
+  ui.print("Pages: ");
+  ui.print(scanPageCount);
+  ui.setCursor(px, 50);
+  ui.print(scanQuad.found ? "Page found" : "No page yet");
+  drawWrapped(scanMessage, px, 70, 14, 12, 5);
+  const char* help[] = {"Press:", " capture", "Right:", " save PDF", "Left:", " save, exit"};
+  for (int i = 0; i < 6; i++) {
+    ui.setCursor(px, 150 + i * 13);
+    ui.print(help[i]);
+  }
+}
+
+// Review: the cleaned page shrunk to the panel height, with keep / retake / finish.
+void drawScanReview() {
+  drawHeader("SCANNED PAGE");
+  int boxH = FOOTER_LINE_Y - HEADER_H - 6;
+  int boxW = scanPageH ? scanPageW * boxH / scanPageH : 0;
+  int x0 = ROW_X, y0 = HEADER_H + 3;
+  if (scanPageBits && boxW > 0) {
+    int rowBytes = scanPageW / 8;
+    for (int y = 0; y < boxH; y++) {
+      int sy0 = y * scanPageH / boxH, sy1 = max(sy0 + 1, (y + 1) * scanPageH / boxH);
+      for (int x = 0; x < boxW; x++) {
+        int sx0 = x * scanPageW / boxW, sx1 = max(sx0 + 1, (x + 1) * scanPageW / boxW);
+        int black = 0, total = 0;
+        for (int yy = sy0; yy < sy1; yy++)
+          for (int xx = sx0; xx < sx1; xx++, total++) black += (scanPageBits[yy * rowBytes + (xx >> 3)] >> (7 - (xx & 7))) & 1;
+        if (black * 3 >= total) ui.drawPixel(x0 + x, y0 + y, GxEPD_BLACK);  // keep thin text visible
+      }
+    }
+    ui.drawRect(x0 - 1, y0 - 1, boxW + 2, boxH + 2, GxEPD_BLACK);
+  }
+  int tx = x0 + boxW + 14;
+  ui.setCursor(tx, 56);
+  ui.print("Page ");
+  ui.print(scanPageCount + 1);
+  ui.setCursor(tx, 72);
+  ui.print(scanPageW);
+  ui.print(" x ");
+  ui.print(scanPageH);
+  ui.print(" px");
+  ui.setCursor(tx, 88);
+  ui.print("Size: ");
+  ui.print(scanSizeName);
+  drawWrapped(scanMessage, tx, 108, (UI_W - tx - 8) / 6, 12, 3);
+  const char* help[] = {"Press: keep, next page", "Right: keep, save PDF", "Left: retake"};
+  for (int i = 0; i < 3; i++) {
+    ui.setCursor(tx, 160 + i * 14);
+    ui.print(help[i]);
+  }
+  drawFooter("Pages are saved as one PDF in /ink/scans");
+}
+
+void handleScanInput(InputEvent ev) {
+  if (currentScreen == SCREEN_SCAN) {
+    if (ev == INPUT_LEFT) {
+      leaveScanner();
+    } else if (ev == INPUT_SELECT) {
+      if (scanCapture()) currentScreen = SCREEN_SCAN_REVIEW;
+      lastScanPreviewAt = millis();
+    } else if (ev == INPUT_RIGHT && scanPageCount) {
+      scanFinish();
+    }
+  } else if (currentScreen == SCREEN_SCAN_REVIEW) {
+    if (ev == INPUT_LEFT) {
+      free(scanPageBits);
+      scanPageBits = nullptr;
+      scanMessage = "Retake: line up the page";
+      currentScreen = SCREEN_SCAN;
+    } else if (ev == INPUT_SELECT) {
+      scanKeepPage();
+      currentScreen = SCREEN_SCAN;
+    } else if (ev == INPUT_RIGHT) {
+      if (scanKeepPage()) scanFinish();
+      currentScreen = SCREEN_SCAN;
+    }
+    lastScanPreviewAt = 0;
+  }
+}
+
+// Called from loop() while the live scan screen is open.
+void updateScanPreview() {
+  if (currentScreen != SCREEN_SCAN || millis() - lastScanPreviewAt < SCAN_PREVIEW_INTERVAL_MS) return;
+  if (!scanPreviewFrame()) photoBWValid = false;
+  lastScanPreviewAt = millis();
+  render(false);
+}
+
+// -----------------------------------------------------------------------------
 // WIFI SYNC MODE
 // -----------------------------------------------------------------------------
 String jsonEscape(const String& s) {
@@ -3812,6 +4722,45 @@ void setupWebServer() {
     }
     syncServer.sendHeader("Content-Disposition", String("inline; filename=\"") + name + "\"");
     syncServer.streamFile(f, "image/jpeg");
+    f.close();
+  });
+
+  syncServer.on("/api/scans", HTTP_GET, []() {
+    String json = "[";
+    File dir = storageFS->open(DIR_SCANS);
+    bool first = true;
+    if (dir && dir.isDirectory()) {
+      for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        String name = f.name();
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        if (!f.isDirectory() && !name.startsWith(".")) {
+          json += (first ? "\"" : ",\"") + jsonEscape(name) + "\"";
+          first = false;
+        }
+        f.close();
+      }
+    }
+    json += "]";
+    syncServer.send(200, "application/json", json);
+  });
+
+  syncServer.on("/scan", HTTP_GET, []() {
+    String name = syncServer.arg("name");
+    String lower = name;
+    lower.toLowerCase();
+    if (!name.length() || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf("..") >= 0 ||
+        !(lower.endsWith(".pdf") || lower.endsWith(".bmp"))) {
+      syncServer.send(400, "text/plain", "Invalid scan name");
+      return;
+    }
+    File f = storageFS->open(String(DIR_SCANS "/") + name, FILE_READ);
+    if (!f) {
+      syncServer.send(404, "text/plain", "Scan not found");
+      return;
+    }
+    syncServer.sendHeader("Content-Disposition", String("attachment; filename=\"") + name + "\"");
+    syncServer.streamFile(f, lower.endsWith(".pdf") ? "application/pdf" : "image/bmp");
     f.close();
   });
 

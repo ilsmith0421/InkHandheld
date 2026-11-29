@@ -182,7 +182,7 @@ When a countdown ends, or a Pomodoro phase changes, the handheld jumps to the ti
 
 ## Photos
 
-The Photos wheel uses Up for Camera, Right for Gallery, Down for Phone Sync, and Left for Exit. There is no video mode.
+The Photos wheel uses Up for Camera, Right for Gallery, Down for Scan (the document scanner), and Left for Exit. There is no video mode. Phone Sync stays on the home menu.
 
 The camera preview targets roughly one e paper update per second. Capturing a photo stores the original full color JPEG and a black and white e paper version of it.
 
@@ -206,6 +206,27 @@ Open a photo in Gallery and press the joystick to set it as the lock screen (pre
 
 The original JPEG remains full color for phone offload.
 
+## Document scanner
+
+Photos > Scan turns the camera into a document scanner that saves real PDFs.
+
+1. **Line up the page.** The live view (one frame every 1.5 seconds) shows the camera image on the left with the page it found outlined and its corners marked, and the page count, status and controls on the right. A dark, plain surface under the page works best.
+2. **Press to capture.** The camera takes the frame at **1600 x 1200 (UXGA, the sensor's largest size)**, finds the page, straightens it and cleans it to crisp black and white, then shows the result.
+3. **Review:** Press keeps the page and goes back for the next one, Right keeps it and saves the PDF, Left throws it away to retake.
+4. **Finish:** Right in the live view saves the PDF with every kept page. Left (or holding the joystick to sleep) also saves any kept pages first, so pages are never lost.
+
+Files go to `/ink/scans/` on the card: `scan-YYYYMMDD-HHMM.pdf` (one PDF for all pages of a scan) and a `scan-YYYYMMDD-HHMM-pN.bmp` per page. The date comes from the clock set by Phone Sync (`scan-nodate...` if it was never set; `-2`, `-3` are added rather than overwrite). The Sync page lists the scans with download links. Up to 10 pages per PDF.
+
+How it works:
+
+- **Page detection** runs on a quarter-size grey copy (400 x 300): 3 x 3 blur, an Otsu threshold, the largest bright connected region, and its corners as the extreme points along the two diagonals. It accepts a convex quadrilateral covering at least 12% of the frame; otherwise the whole frame is used and the screen says so. It handles a page turned up to about 30 degrees.
+- **Page shape**: when the detected sides are within 7% of A4 or US Letter (portrait or landscape) the PDF page gets that exact size; otherwise the detected ratio is kept at A4 width.
+- **Resolution**: the page's longer side gets about 1.25 times the pixels it covers in the photo, between 800 and 1700 pixels (a page filling the frame comes out near 1000 x 1400, about 120 dpi on A4). More would only add pixels the sensor never saw.
+- **Perspective correction**: a homography maps the upright output page onto the four corners and every output pixel is sampled with bilinear interpolation from the full-size grey image.
+- **Clean-up**: an adaptive threshold against a paper-brightness map (the brighter half of each 32 x 32 block, max-then-mean smoothed): a pixel is ink when it is darker than 75% of the paper around it. This copes with shadows and uneven light. A thin border margin and isolated specks are cleared.
+- **PDF**: PDF 1.4, one page per scan page, each a 1-bit DeviceGray image compressed with **CCITT Group 4** (the fax / scanner standard; a typical text page is 15 to 60 KB), with the page size in points and a document info dictionary.
+- **Memory**: everything large lives in PSRAM. Decoding the full frame takes 3.84 MB at the peak (RGB565, converted in place to 1.92 MB of grey); the 1-bit page is about 170 KB; kept pages are held G4 compressed.
+
 ## Settings
 
 Settings shows the storage in use with its free and total space (and the card's SPI clock), and offers Sleep now, Full refresh, Remount SD card (Check for SD card when none is mounted) and About.
@@ -214,7 +235,7 @@ Settings shows the storage in use with its free and total space (and the card's 
 
 Sync Mode creates a WiFi network named `INK-xxxxxx` with password `inkdevice`. Connect the phone and open `http://192.168.4.1`.
 
-The phone page can edit Today's list, upload `.txt` books, send notifications, browse or save original color photos, and update the handheld date from the phone clock.
+The phone page can edit Today's list, upload `.txt` books, send notifications, browse or save original color photos, download document scans, and update the handheld date from the phone clock.
 
 ## Storage: microSD card
 
@@ -231,6 +252,7 @@ The microSD card in the Sense expansion board is the handheld's storage. Everyth
 | `/ink/thumbs/` | Black and white e-paper versions of the photos (`.bin`, 400 x 168, 1 bit) |
 | `/ink/workout/routine.csv` | Exercise values, routine order and final set values |
 | `/ink/workout/history.csv` | Recent workout history |
+| `/ink/scans/` | Document scans: `scan-YYYYMMDD-HHMM.pdf` and a `.bmp` per page |
 | `/ink/old/` | Only if needed: files the migration found twice (the card's copy is kept in place) |
 
 Use a FAT32 (or exFAT) card. The firmware mounts it at boot, and after every wake, since deep sleep restarts the ESP32.

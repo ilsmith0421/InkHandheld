@@ -94,7 +94,8 @@ const state={screen:'home',sel:0,battery:82,phone:false,sd:true,migrated:0,
  activeRoutine:[],routinePos:-1,active:null,sets:3,reps:8,weight:0,finalReps:8,finalWeight:0,logField:0,history:[],workoutStart:null,workoutDurationMs:0,timerBucket:0,
  photos:[{name:'IMG_00003.jpg',kind:'alt'},{name:'IMG_00002.jpg',kind:''},{name:'IMG_00001.jpg',kind:'alt'}],photoIndex:0,photoMessage:'',screensaver:'IMG_00002.jpg',
  sleeping:false,bookIndex:0,page:0,readerNote:'',bookmarkSel:0,bibleBook:42,bibleChapter:3,bibleVerse:16,lookupField:0,lookupMessage:'',syncReturn:'home',settingsSel:0,
- timer:null,timerSel:0,setField:0,setMin:15,setSec:0};
+ timer:null,timerSel:0,setField:0,setMin:15,setSec:0,
+ scanPages:0,scanMessage:'',scanSize:'A4'};
 const screen=document.getElementById('screen');
 
 // ---- drawing helpers, one per firmware helper ----
@@ -175,7 +176,7 @@ function draw(){
   rect(262,144,146,62,s.logField===5?'blk r6':'box r6');text(262+46,165,'LOG',3,s.logField===5);footer('Left/right: field   Up/down: change   Press: next/log');break}
  case 'history':{header('WORKOUT HISTORY',true);if(!s.history.length){empty('No workouts logged yet.','Logged exercises show here, newest first.');footer('Left: back');break}
   list(s.history.length,s.sel,CONTENT_TOP,32,5,(i,y,sel)=>{let h=s.history[i];text(TX,y+6,h.name,1,sel);text(250,y+6,`${h.sets}x${h.reps} @ ${weight(h.name,h.weight)}`,1,sel);if(h.finalReps)text(250,y+17,`last ${h.finalReps} @ ${weight(h.name,h.finalWeight)}`,1,sel)});footer('Press: repeat exercise   Left: back');break}
- case 'photoHub':header('PHOTOS');wheel('CAMERA','GALLERY','PHONE SYNC','EXIT','PHOTO');footer('Push a direction to select');break;
+ case 'photoHub':header('PHOTOS');wheel('CAMERA','GALLERY','SCAN','EXIT','PHOTO');footer('Push a direction to select');break;
  case 'camera':rect(0,0,W,H,'photo');tag(4,4,s.photoMessage?'CAMERA  '+s.photoMessage:'CAMERA');tag(4,H-21,'Press: photo   Down: gallery   Left: back');break;
  case 'gallery':{header('PHOTO GALLERY');if(!s.photos.length){empty('No photos yet.','Open Camera and press the joystick to take one.',true);footer('Left: back');break}
   list(s.photos.length,s.photoIndex,CONTENT_TOP,26,6,(i,y,sel)=>{let p=s.photos[i];text(TX,y+8,p.name,1,sel);let tag=s.screensaver===p.name?'screensaver':i===0?'newest':'';text(ROW_X+ROW_W-18-tag.length*6,y+8,tag,1,sel)});
@@ -186,6 +187,8 @@ function draw(){
  case 'sync':header('SYNC');text(TX,60,'Connect your phone to:');text(TX,76,'INK-A3F219',2);text(TX,102,'Password: inkdevice');text(TX,120,'Then open: http://192.168.4.1');text(TX,146,'Today list, notes, books, photos and the date.');text(TX,164,s.sd?'Files go to /ink on the microSD card.':'No SD card: files go to internal flash.');footer('Press or Left: exit Sync');break;
  case 'settings':{header('SETTINGS');text(TX,54,storageSummary());if(s.sd)text(ROW_X+ROW_W-10-6*6,54,'20 MHz');let items=['Sleep now','Full refresh',s.sd?'Remount SD card':'Check for SD card','About'];
   list(items.length,s.settingsSel,70,28,5,(i,y,sel)=>text(TX,y+5,items[i],2,sel));footer('Press: choose   Left: back   Hold anywhere: sleep');break}
+ case 'scan':{rect(0,0,320,240,'photo');out+=`<svg style="left:0;top:0;width:320px;height:240px;position:absolute" viewBox="0 0 320 240"><polygon points="104,14 230,23 240,230 84,221" fill="none" stroke="#fff" stroke-width="3"/><polygon points="104,14 230,23 240,230 84,221" fill="none" stroke="#111" stroke-width="1" stroke-dasharray="0"/></svg>`;rect(320,0,96,240,'');out+=`<div style="left:320px;top:0;width:96px;height:240px;background:var(--paper);border-left:1px solid var(--ink)"></div>`;text(326,8,'SCAN',2);text(326,34,'Pages: '+s.scanPages);text(326,50,'Page found');wrap(s.scanMessage,326,70,14,12,5);['Press:',' capture','Right:',' save PDF','Left:',' save, exit'].forEach((t,i)=>text(326,150+i*13,t));break}
+ case 'scanReview':{header('SCANNED PAGE');let bh=FOOTER_LINE_Y-HEADER_H-6,bw=Math.round(bh/1.414);rect(ROW_X,HEADER_H+3,bw,bh,'box');for(let i=0;i<14;i++)rect(ROW_X+10,HEADER_H+20+i*11,bw-20-(i%3)*12,3,'hl');let tx=ROW_X+bw+14;text(tx,56,'Page '+(s.scanPages+1));text(tx,72,'912 x 1290 px');text(tx,88,'Size: '+s.scanSize);['Press: keep, next page','Right: keep, save PDF','Left: retake'].forEach((t,i)=>text(tx,160+i*14,t));footer('Pages are saved as one PDF in /ink/scans');break}
  case 'timer':header('TIMER');list(timerMenu().length,s.timerSel,CONTENT_TOP,26,6,(i,y,sel)=>text(TX,y+8,timerMenu()[i].label,1,sel));footer('Up/down: move   Press: start   Left: back');break;
  case 'timerSet':header('SET COUNTDOWN');['MINUTES','SECONDS','START'].forEach((l,i)=>{let x=[40,168,296][i],sel=i===s.setField,v=i===0?String(s.setMin):i===1?String(s.setSec).padStart(2,'0'):'GO';rect(x,72,112,84,sel?'blk r6':'box r6');text(x+10,82,l,1,sel);text(x+(112-v.length*24)/2,104,v,4,sel)});text(TX,176,'Hold up/down to change faster.');footer('Left/right: field   Up/down: change   Press: next/start');break;
  case 'timerRun':{let t=s.timer;header(timerName());if(!t){empty('No timer running.','Pick a countdown, the stopwatch or Pomodoro.');footer('Left: back');break}
@@ -251,7 +254,7 @@ function move(d){const s=state;if(s.sleeping)return;s.migrated=0;
  case 'log':{let up=d==='up'?1:-1;if(d==='left'){if(s.logField>0)s.logField--;else if(s.activeRoutine.length){s.workoutStart=null;s.activeRoutine=[];s.screen='workoutHub'}else{s.exerciseSel=1;s.screen='exerciseList'}}else if(d==='right')s.logField=Math.min(5,s.logField+1);
   else{const f=s.logField;if(f===0)s.sets=Math.max(1,Math.min(12,s.sets+up));if(f===1)s.reps=Math.max(1,Math.min(50,s.reps+up));if(f===2)s.weight=Math.max(0,s.weight+5*up);if(f===3)s.finalReps=Math.max(1,Math.min(50,s.finalReps+up));if(f===4)s.finalWeight=Math.max(0,s.finalWeight+5*up)}break}
  case 'history':{let n=s.history.length;if(d==='left')s.screen='workoutHub';else if(n&&d==='up')s.sel=wrapIdx(s.sel-1,n);else if(n&&d==='down')s.sel=wrapIdx(s.sel+1,n);break}
- case 'photoHub':if(d==='up'){s.photoMessage='';s.screen='camera'}else if(d==='right'){s.photoIndex=0;s.screen='gallery'}else if(d==='down')openSync('photoHub');else if(d==='left')goHome('Photos');break;
+ case 'photoHub':if(d==='up'){s.photoMessage='';s.screen='camera'}else if(d==='right'){s.photoIndex=0;s.screen='gallery'}else if(d==='down'){s.scanMessage='Line up the page in the frame';s.screen='scan'}else if(d==='left')goHome('Photos');break;
  case 'camera':if(d==='left')s.screen='photoHub';else if(d==='down'||d==='right'){s.photoIndex=0;s.screen='gallery'}break;
  case 'gallery':{let n=s.photos.length;if(d==='left')s.screen='photoHub';else if(n&&d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else if(n&&d==='down')s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
  case 'photoView':{let n=s.photos.length;if(d==='left')s.screen='gallery';else if(d==='up')s.photoIndex=wrapIdx(s.photoIndex-1,n);else s.photoIndex=wrapIdx(s.photoIndex+1,n);break}
@@ -259,6 +262,8 @@ function move(d){const s=state;if(s.sleeping)return;s.migrated=0;
  case 'sync':if(d==='left')closeSync();break;
  case 'settings':if(d==='left')goHome('Settings');else if(d==='up')s.settingsSel=wrapIdx(s.settingsSel-1,4);else if(d==='down')s.settingsSel=wrapIdx(s.settingsSel+1,4);break;
  case 'about':if(d==='left'){s.screen='settings';s.settingsSel=3}break;
+ case 'scan':if(d==='left'){if(s.scanPages)s.scanPages=0;s.screen='photoHub'}else if(d==='right'&&s.scanPages){s.scanMessage=`Saved scan-20261129-1405.pdf (${s.scanPages} ${s.scanPages===1?'page':'pages'})`;s.scanPages=0}break;
+ case 'scanReview':if(d==='left'){s.scanMessage='Retake: line up the page';s.screen='scan'}else if(d==='right'){s.scanPages++;s.scanMessage=`Saved scan-20261129-1405.pdf (${s.scanPages} ${s.scanPages===1?'page':'pages'})`;s.scanPages=0;s.screen='scan'}break;
  case 'timer':{let n=timerMenu().length;if(d==='left')goHome('Timer');else if(d==='up')s.timerSel=wrapIdx(s.timerSel-1,n);else if(d==='down')s.timerSel=wrapIdx(s.timerSel+1,n);break}
  case 'timerSet':if(d==='left'){if(s.setField>0)s.setField--;else s.screen='timer'}else if(d==='right')s.setField=Math.min(2,s.setField+1);else{let k=d==='up'?1:-1;if(s.setField===0)s.setMin=Math.max(0,Math.min(180,s.setMin+k));else if(s.setField===1)s.setSec=(s.setSec+k+60)%60}break;
  case 'timerRun':{let t=s.timer;if(d==='left'){s.screen='timer';s.timerSel=0}else if(!t)break;else if(t.finished){if(d==='right')Object.assign(t,{accum:0,anchor:Date.now(),running:true,finished:false})}else if(d==='right'){if(t.mode==='pomodoro')timerStart('pomodoro',25*60000);else Object.assign(t,{accum:0,anchor:Date.now(),running:true})}else if(d==='up'&&t.mode==='countdown')t.duration+=60000;else if(d==='down'){s.timer=null;s.screen='timer';s.timerSel=0}break}
@@ -284,6 +289,8 @@ function press(){const s=state;if(s.sleeping){wakeDevice();return}s.migrated=0;
  case 'sync':closeSync();break;
  case 'settings':if(s.settingsSel===0){sleepDevice();return}if(s.settingsSel===3)s.screen='about';break;
  case 'about':s.screen='settings';s.settingsSel=3;break;
+ case 'scan':s.screen='scanReview';break;
+ case 'scanReview':s.scanPages++;s.scanMessage=`Page ${s.scanPages} kept`;s.screen='scan';break;
  case 'timer':{let it=timerMenu()[s.timerSel];if(it.running)s.screen='timerRun';else if(it.mode==='countdown'&&!it.sec){s.setField=0;s.screen='timerSet'}else timerStart(it.mode,it.sec*1000);break}
  case 'timerSet':if(s.setField<2)s.setField++;else if(s.setMin*60+s.setSec>0)timerStart('countdown',(s.setMin*60+s.setSec)*1000);break;
  case 'timerRun':{let t=s.timer;if(!t)break;if(t.finished){s.timer=null;s.screen='timer';s.timerSel=0}else if(t.running){t.accum+=Date.now()-t.anchor;t.running=false}else{t.anchor=Date.now();t.running=true}break}
