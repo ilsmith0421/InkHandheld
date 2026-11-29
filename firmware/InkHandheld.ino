@@ -31,7 +31,6 @@
 #include <SPI.h>
 #include <WiFi.h>
 #include <WebServer.h>
-#include <HTTPClient.h>
 #include <DNSServer.h>
 #include <LittleFS.h>
 #include <SD.h>
@@ -104,9 +103,9 @@ fs::FS* storageFS = &LittleFS;
 bool sdMounted = false;
 
 // -----------------------------------------------------------------------------
-// WIFI SYNC SERVER
+// WIFI SYNC (PHONE ACCESS POINT + WEB PAGE)
 // -----------------------------------------------------------------------------
-WebServer server(80);
+WebServer syncServer(80);
 DNSServer dnsServer;
 File uploadFile;
 bool syncModeActive = false;
@@ -140,10 +139,7 @@ enum Screen {
   SCREEN_NOTIFICATIONS,
   SCREEN_SYNC,
   SCREEN_SETTINGS,
-  SCREEN_ABOUT,
-  SCREEN_SERVER,
-  SCREEN_SERVER_ASK,
-  SCREEN_SERVER_ANSWER
+  SCREEN_ABOUT
 };
 
 enum InputEvent {
@@ -165,7 +161,6 @@ const char* homeItems[] = {
   "Reader",
   "Workout",
   "Photos",
-  "Server",
   "Notifications",
   "Sync",
   "Settings"
@@ -362,40 +357,6 @@ unsigned long buttonDownAt = 0;
 bool longPressFired = false;
 
 // -----------------------------------------------------------------------------
-// SERVER DASHBOARD
-// -----------------------------------------------------------------------------
-// The handheld joins home Wi-Fi as a station and asks the relay (relay/ink_relay.py)
-// for status lines and Claude answers. Settings come from the phone Sync page and
-// live in /server.txt as four lines: Wi-Fi name, Wi-Fi password, relay URL, token.
-String serverSsid;
-String serverPass;
-String serverUrl;
-String serverToken;
-
-const int SERVER_MAX_LINES = 48;
-String serverLines[SERVER_MAX_LINES]; // SITE, RUN and NEED records from the relay
-int serverLineCount = 0;
-const int SERVER_MAX_ASKS = 6;
-String serverAskIds[SERVER_MAX_ASKS];
-String serverAskLabels[SERVER_MAX_ASKS];
-int serverAskCount = 0;
-String serverUpdatedAt;
-String serverMessage;
-bool serverHasData = false;
-int serverScroll = 0;
-unsigned long serverLastFetchAt = 0;
-const unsigned long SERVER_REFRESH_MS = 60000;
-const int SERVER_VISIBLE_ROWS = 10;
-
-const int ANSWER_MAX_LINES = 96;
-const int ANSWER_LINES_PER_PAGE = 11;
-const int ANSWER_CHARS_PER_LINE = 64;
-String serverAnswerLines[ANSWER_MAX_LINES];
-int serverAnswerLineCount = 0;
-int serverAnswerPage = 0;
-String serverAnswerTitle;
-
-// -----------------------------------------------------------------------------
 // FORWARD DECLARATIONS
 // -----------------------------------------------------------------------------
 void render(bool forceFull = false);
@@ -458,13 +419,6 @@ String jsonEscape(const String& s);
 String readTextFile(const String& path, size_t maxBytes = 8192);
 bool writeTextFile(const String& path, const String& contents);
 void setupWebServer();
-void loadServerConfig();
-bool saveServerConfig();
-bool serverConfigured();
-void serverWifiOff();
-void serverRefresh();
-void serverAsk(int index);
-String pipeField(const String& line, int index);
 
 // -----------------------------------------------------------------------------
 // SIMPLE PHONE SYNC PAGE HOSTED BY THE ESP32
@@ -505,15 +459,6 @@ small{color:#555}.status{font-family:ui-monospace,monospace;background:#111;colo
   <button onclick="sendNote()">Send to device</button>
 </div>
 <div class="card">
-  <h2>Server dashboard</h2>
-  <small>The handheld joins your home Wi-Fi and reads the relay running on your computer. Leave a password or token blank to keep the saved one.</small>
-  <input id="srvSsid" type="text" placeholder="Home Wi-Fi name" style="margin-top:9px">
-  <input id="srvPass" type="password" placeholder="Wi-Fi password" style="margin-top:9px">
-  <input id="srvUrl" type="text" placeholder="Relay address, e.g. http://10.0.0.140:8787" style="margin-top:9px">
-  <input id="srvToken" type="password" placeholder="Relay token (INK_TOKEN)" style="margin-top:9px">
-  <button onclick="saveServer()">Save server settings</button>
-</div>
-<div class="card">
   <h2>Photos</h2>
   <small>Photos are stored as full-color JPEGs. Tap one to view or save the color original on your phone.</small>
   <div id="photos" class="row" style="margin-top:12px"></div>
@@ -537,10 +482,6 @@ async function refresh(){
     const s=await fetch('/api/status').then(r=>r.json());
     document.getElementById('status').textContent=`Storage: ${s.storage}\nBattery: ${s.battery}%\nBooks: ${s.books}\nPhotos: ${s.photos}\nGoals: ${s.goals}`;
     const g=await fetch('/api/goals').then(r=>r.text()); document.getElementById('goals').value=g;
-    const sv=await fetch('/api/server').then(r=>r.json());
-    document.getElementById('srvSsid').value=sv.ssid; document.getElementById('srvUrl').value=sv.url;
-    document.getElementById('srvPass').placeholder=sv.hasPass?'Wi-Fi password (saved)':'Wi-Fi password';
-    document.getElementById('srvToken').placeholder=sv.hasToken?'Relay token (saved)':'Relay token (INK_TOKEN)';
     const b=await fetch('/api/books').then(r=>r.json());
     document.getElementById('books').innerHTML=b.length?b.map(x=>`<div>• ${escapeHtml(x)}</div>`).join(''):'No books uploaded yet.';
     const p=await fetch('/api/photos').then(r=>r.json());
@@ -549,7 +490,6 @@ async function refresh(){
 }
 async function saveGoals(){await fetch('/api/goals',{method:'POST',headers:{'Content-Type':'text/plain'},body:document.getElementById('goals').value}); alert('Saved');}
 async function sendNote(){let el=document.getElementById('note'),v=el.value.trim();if(!v)return;await fetch('/api/notify',{method:'POST',headers:{'Content-Type':'text/plain'},body:v});el.value='';alert('Sent');}
-async function saveServer(){const v=id=>document.getElementById(id).value.replace(/[\r\n]/g,'').trim();const r=await fetch('/api/server',{method:'POST',headers:{'Content-Type':'text/plain'},body:[v('srvSsid'),v('srvPass'),v('srvUrl'),v('srvToken')].join('\n')});alert(r.ok?'Saved':await r.text());}
 async function exitSync(){await fetch('/api/exit',{method:'POST'});document.body.innerHTML='<h2>Sync mode closed.</h2><p>You can return to the device.</p>';}
 function escapeHtml(s){return s.replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));}
 refresh();
@@ -621,7 +561,9 @@ void setup() {
   scanBooks();
   scanPhotos();
   loadScreensaverSetting();
-  loadServerConfig();
+  // v0.6 kept home Wi-Fi credentials for the removed Server dashboard here.
+  LittleFS.remove("/server.txt");
+  if (sdMounted) SD.remove("/server.txt");
   String savedTz = readTextFile("/timezone.txt", 32);
   if (savedTz.length()) timezoneOffsetMinutes = savedTz.toInt();
   updateBattery(true);
@@ -652,7 +594,7 @@ void setup() {
 void loop() {
   if (syncModeActive) {
     dnsServer.processNextRequest();
-    server.handleClient();
+    syncServer.handleClient();
     if (syncExitRequested) {
       stopSyncMode();
       currentScreen = SCREEN_HOME;
@@ -695,13 +637,6 @@ void loop() {
       lastWorkoutTimerBucket = bucket;
       render(false);
     }
-  }
-
-  // The dashboard refreshes itself once a minute while it is on screen.
-  if (currentScreen == SCREEN_SERVER && serverConfigured() &&
-      millis() - serverLastFetchAt >= SERVER_REFRESH_MS) {
-    serverRefresh();
-    render(false);
   }
 
   InputEvent ev = readJoystickEvent();
@@ -794,14 +729,9 @@ void handleInput(InputEvent ev) {
           case 1: scanBooks(); currentScreen = SCREEN_READER_LIST; selectedIndex = 0; break;
           case 2: currentScreen = SCREEN_WORKOUT_HUB; workoutWheelChoice = 0; break;
           case 3: currentScreen = SCREEN_PHOTO_HUB; break;
-          case 4:
-            currentScreen = SCREEN_SERVER;
-            serverScroll = 0;
-            if (serverConfigured()) serverRefresh();
-            break;
-          case 5: loadNotifications(); currentScreen = SCREEN_NOTIFICATIONS; selectedIndex = 0; break;
-          case 6: currentScreen = SCREEN_SYNC; selectedIndex = 0; startSyncMode(); break;
-          case 7: currentScreen = SCREEN_SETTINGS; selectedIndex = 0; break;
+          case 4: loadNotifications(); currentScreen = SCREEN_NOTIFICATIONS; selectedIndex = 0; break;
+          case 5: currentScreen = SCREEN_SYNC; selectedIndex = 0; startSyncMode(); break;
+          case 6: currentScreen = SCREEN_SETTINGS; selectedIndex = 0; break;
         }
       }
       render(false);
@@ -1112,7 +1042,7 @@ void handleInput(InputEvent ev) {
 
     case SCREEN_NOTIFICATIONS: {
       int total = notificationCount + 1; // final item is CLEAR NOTIFICATIONS
-      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 5; }
+      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 4; }
       else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + total) % total;
       else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % total;
       else if (ev == INPUT_SELECT && selectedIndex == notificationCount) {
@@ -1127,13 +1057,13 @@ void handleInput(InputEvent ev) {
       if (ev == INPUT_LEFT || ev == INPUT_SELECT) {
         stopSyncMode();
         currentScreen = SCREEN_HOME;
-        selectedIndex = 6;
+        selectedIndex = 5;
         render(false);
       }
       break;
 
     case SCREEN_SETTINGS:
-      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 7; }
+      if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 6; }
       else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + 3) % 3;
       else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % 3;
       else if (ev == INPUT_SELECT) {
@@ -1152,54 +1082,6 @@ void handleInput(InputEvent ev) {
       }
       break;
 
-    case SCREEN_SERVER:
-      if (ev == INPUT_LEFT) {
-        serverWifiOff();
-        currentScreen = SCREEN_HOME;
-        selectedIndex = 4;
-      } else if (!serverConfigured()) {
-        if (ev == INPUT_SELECT) { currentScreen = SCREEN_SYNC; startSyncMode(); }
-      } else if (ev == INPUT_UP) {
-        serverScroll = max(0, serverScroll - 1);
-      } else if (ev == INPUT_DOWN) {
-        serverScroll = min(max(0, serverLineCount - SERVER_VISIBLE_ROWS), serverScroll + 1);
-      } else if (ev == INPUT_RIGHT) {
-        serverRefresh();
-      } else if (ev == INPUT_SELECT && serverAskCount) {
-        selectedIndex = 0;
-        currentScreen = SCREEN_SERVER_ASK;
-      }
-      render(false);
-      break;
-
-    case SCREEN_SERVER_ASK:
-      if (ev == INPUT_LEFT) {
-        currentScreen = SCREEN_SERVER;
-      } else if (ev == INPUT_UP && serverAskCount) {
-        selectedIndex = (selectedIndex - 1 + serverAskCount) % serverAskCount;
-      } else if (ev == INPUT_DOWN && serverAskCount) {
-        selectedIndex = (selectedIndex + 1) % serverAskCount;
-      } else if (ev == INPUT_SELECT && serverAskCount) {
-        serverAsk(selectedIndex);
-      }
-      render(false);
-      break;
-
-    case SCREEN_SERVER_ANSWER: {
-      int pages = max(1, (serverAnswerLineCount + ANSWER_LINES_PER_PAGE - 1) / ANSWER_LINES_PER_PAGE);
-      if (ev == INPUT_RIGHT || ev == INPUT_DOWN) {
-        if (serverAnswerPage < pages - 1) serverAnswerPage++;
-      } else if (ev == INPUT_UP) {
-        if (serverAnswerPage > 0) serverAnswerPage--;
-      } else if (ev == INPUT_LEFT) {
-        if (serverAnswerPage > 0) serverAnswerPage--;
-        else currentScreen = SCREEN_SERVER_ASK;
-      } else if (ev == INPUT_SELECT) {
-        currentScreen = SCREEN_SERVER_ASK;
-      }
-      render(false);
-      break;
-    }
   }
 }
 
@@ -1321,18 +1203,11 @@ void drawHomeIcon(int item, int x, int y, uint16_t color) {
     display.drawRoundRect(x, y + 2, 18, 13, 2, color);
     display.drawRect(x + 4, y, 6, 3, color);
     display.drawCircle(x + 10, y + 8, 3, color);
-  } else if (item == 4) { // server: two stacked rack units with status lights
-    display.drawRect(x, y, 18, 7, color);
-    display.drawRect(x, y + 8, 18, 7, color);
-    display.fillRect(x + 13, y + 2, 3, 3, color);
-    display.fillRect(x + 13, y + 10, 3, 3, color);
-    display.drawFastHLine(x + 3, y + 3, 7, color);
-    display.drawFastHLine(x + 3, y + 11, 7, color);
   }
 }
 
 void drawHomeMenu() {
-  // Keep the full seven-item menu between the header and footer.
+  // All seven items fit between the header and footer without scrolling.
   // The selection background now surrounds the entire 16 px menu font.
   const int rowH = 23;
   const int startY = 49;
@@ -1353,7 +1228,7 @@ void drawHomeMenu() {
 
     uint16_t iconColor = selected ? GxEPD_WHITE : GxEPD_BLACK;
     int textX = 22;
-    if (i <= 4) {
+    if (i <= 3) {
       drawHomeIcon(i, 20, y + 3, iconColor);
       textX = 50;
     }
@@ -1362,7 +1237,7 @@ void drawHomeMenu() {
     display.setCursor(textX, y + 3);
     display.print(homeItems[i]);
 
-    if (i == 5) {
+    if (i == 4) {
       display.setTextSize(1);
       String n = String(notificationCount);
       int nx = display.width() - 28 - n.length() * 6;
@@ -2067,100 +1942,6 @@ void drawCurrentScreen() {
       break;
     }
 
-    case SCREEN_SERVER: {
-      drawHeader("SERVER");
-      display.setTextSize(1);
-      if (!serverConfigured()) {
-        display.setTextSize(2);
-        display.setCursor(16, 78); display.print("Not set up yet.");
-        display.setTextSize(1);
-        display.setCursor(16, 106); display.print("Press to open Sync Mode, then fill in Server dashboard");
-        display.setCursor(16, 120); display.print("on your phone: home Wi-Fi, relay address and token.");
-        drawFooter("Press: open Sync Mode   Left: back");
-        break;
-      }
-
-      // Summary line: freshness on the left, counts on the right.
-      int sitesUp = 0, sitesTotal = 0, needs = 0;
-      for (int i = 0; i < serverLineCount; i++) {
-        String kind = pipeField(serverLines[i], 0);
-        if (kind == "SITE") { sitesTotal++; if (pipeField(serverLines[i], 2) == "OK") sitesUp++; }
-        else if (kind == "NEED") needs++;
-      }
-      display.setCursor(10, 58);
-      if (serverMessage.length()) display.print(serverMessage);
-      else if (serverHasData) { display.print("Updated "); display.print(serverUpdatedAt); }
-      if (serverHasData) {
-        String summary = String(sitesUp) + "/" + String(sitesTotal) + " sites up   " + String(needs) + " need you";
-        display.setCursor(display.width() - 10 - summary.length() * 6, 58);
-        display.print(summary);
-      }
-      display.drawFastHLine(8, 66, display.width() - 16, GxEPD_BLACK);
-
-      int y = 80;
-      for (int row = 0, i = serverScroll; i < serverLineCount && row < SERVER_VISIBLE_ROWS; row++, i++, y += 13) {
-        const String& line = serverLines[i];
-        String kind = pipeField(line, 0);
-        String name = pipeField(line, 1);
-        if (kind == "SITE") {
-          bool up = pipeField(line, 2) == "OK";
-          if (up) display.fillCircle(16, y - 3, 3, GxEPD_BLACK);
-          else { display.drawLine(13, y - 6, 19, y, GxEPD_BLACK); display.drawLine(13, y, 19, y - 6, GxEPD_BLACK); }
-          display.setCursor(26, y); display.print(name);
-          display.setCursor(150, y); display.print(up ? "up  " : "DOWN  "); display.print(pipeField(line, 3));
-        } else if (kind == "RUN") {
-          bool running = pipeField(line, 2) == "running";
-          if (running) display.fillTriangle(13, y - 7, 13, y + 1, 19, y - 3, GxEPD_BLACK);
-          else display.drawFastHLine(13, y - 3, 7, GxEPD_BLACK);
-          display.setCursor(26, y); display.print(name);
-          String detail = pipeField(line, 3);
-          if (detail.length() > 43) detail = detail.substring(0, 40) + "...";
-          display.setCursor(150, y); display.print(detail);
-        } else if (kind == "NEED") {
-          display.drawRect(12, y - 8, 9, 10, GxEPD_BLACK);
-          display.drawFastVLine(16, y - 6, 4, GxEPD_BLACK);
-          display.drawPixel(16, y - 1, GxEPD_BLACK);
-          String text = name + ": " + pipeField(line, 2);
-          if (text.length() > 63) text = text.substring(0, 60) + "...";
-          display.setCursor(26, y); display.print(text);
-        }
-      }
-      if (serverLineCount > SERVER_VISIBLE_ROWS) {
-        // Scroll position marker on the right edge.
-        int trackH = SERVER_VISIBLE_ROWS * 13;
-        int thumbH = max(8, trackH * SERVER_VISIBLE_ROWS / serverLineCount);
-        int thumbY = 70 + (trackH - thumbH) * serverScroll / max(1, serverLineCount - SERVER_VISIBLE_ROWS);
-        display.fillRect(display.width() - 5, thumbY, 3, thumbH, GxEPD_BLACK);
-      }
-      drawFooter("Press: ask Claude   Right: refresh   Up/down: scroll   Left: back");
-      break;
-    }
-
-    case SCREEN_SERVER_ASK: {
-      drawHeader("ASK CLAUDE");
-      const char* labels[SERVER_MAX_ASKS];
-      for (int i = 0; i < serverAskCount; i++) labels[i] = serverAskLabels[i].c_str();
-      drawMenu(labels, serverAskCount, selectedIndex, 52);
-      drawFooter("Up/down: choose   Press: ask   Left: back");
-      break;
-    }
-
-    case SCREEN_SERVER_ANSWER: {
-      drawHeader("CLAUDE");
-      display.setTextSize(1);
-      display.setCursor(10, 58); display.print(serverAnswerTitle);
-      display.drawFastHLine(8, 66, display.width() - 16, GxEPD_BLACK);
-      int first = serverAnswerPage * ANSWER_LINES_PER_PAGE;
-      for (int row = 0; row < ANSWER_LINES_PER_PAGE && first + row < serverAnswerLineCount; row++) {
-        display.setCursor(10, 80 + row * 12);
-        display.print(serverAnswerLines[first + row]);
-      }
-      int pages = max(1, (serverAnswerLineCount + ANSWER_LINES_PER_PAGE - 1) / ANSWER_LINES_PER_PAGE);
-      String footer = "Page " + String(serverAnswerPage + 1) + "/" + String(pages) + "   Right: next   Left: back   Press: questions";
-      drawFooter(footer.c_str());
-      break;
-    }
-
     case SCREEN_ABOUT: {
       drawHeader("ABOUT");
       display.setTextSize(2);
@@ -2168,7 +1949,7 @@ void drawCurrentScreen() {
       display.setTextSize(1);
       display.setCursor(18, 108); display.print("XIAO ESP32S3 Sense");
       display.setCursor(18, 130); display.print("3.7 inch 416x240 e-paper");
-      display.setCursor(18, 152); display.print("Workout, camera, WiFi sync, server dashboard");
+      display.setCursor(18, 152); display.print("Today, reader, workout, camera, phone sync");
       display.setCursor(18, 182); display.print(sdMounted ? "Book storage: microSD" : "Book storage: LittleFS");
       drawFooter("Press or Left: back");
       break;
@@ -2971,11 +2752,11 @@ String jsonEscape(const String& s) {
 }
 
 void setupWebServer() {
-  server.on("/", HTTP_GET, []() {
-    server.send_P(200, "text/html", SYNC_HTML);
+  syncServer.on("/", HTTP_GET, []() {
+    syncServer.send_P(200, "text/html", SYNC_HTML);
   });
 
-  server.on("/api/status", HTTP_GET, []() {
+  syncServer.on("/api/status", HTTP_GET, []() {
     loadGoals();
     scanBooks();
     scanPhotos();
@@ -2985,11 +2766,11 @@ void setupWebServer() {
                   ",\"books\":" + String(bookCount) +
                   ",\"photos\":" + String(photoCount) +
                   ",\"goals\":" + String(goalCount) + "}";
-    server.send(200, "application/json", json);
+    syncServer.send(200, "application/json", json);
   });
 
-  server.on("/api/time", HTTP_POST, []() {
-    String body = server.arg("plain");
+  syncServer.on("/api/time", HTTP_POST, []() {
+    String body = syncServer.arg("plain");
     long long epoch = 0;
     int offset = 0;
     if (sscanf(body.c_str(), "%lld,%d", &epoch, &offset) == 2 && epoch > 1700000000LL) {
@@ -3003,33 +2784,33 @@ void setupWebServer() {
       }
       statusRefreshRequested = true;
     }
-    server.send(200, "text/plain", "OK");
+    syncServer.send(200, "text/plain", "OK");
   });
 
-  server.on("/api/goals", HTTP_GET, []() {
-    server.send(200, "text/plain", readTextFile("/goals.txt", 6000));
+  syncServer.on("/api/goals", HTTP_GET, []() {
+    syncServer.send(200, "text/plain", readTextFile("/goals.txt", 6000));
   });
 
-  server.on("/api/goals", HTTP_POST, []() {
-    String body = server.arg("plain");
+  syncServer.on("/api/goals", HTTP_POST, []() {
+    String body = syncServer.arg("plain");
     if (body.length() > 6000) {
-      server.send(413, "text/plain", "List too large");
+      syncServer.send(413, "text/plain", "List too large");
       return;
     }
     bool ok = writeTextFile("/goals.txt", body);
     loadGoals();
-    server.send(ok ? 200 : 500, "text/plain", ok ? "OK" : "Save failed");
+    syncServer.send(ok ? 200 : 500, "text/plain", ok ? "OK" : "Save failed");
   });
 
-  server.on("/api/notify", HTTP_POST, []() {
-    String body = server.arg("plain");
+  syncServer.on("/api/notify", HTTP_POST, []() {
+    String body = syncServer.arg("plain");
     body.trim();
     if (body.length() > 120) body = body.substring(0, 120);
     if (body.length()) appendNotification(body);
-    server.send(200, "text/plain", "OK");
+    syncServer.send(200, "text/plain", "OK");
   });
 
-  server.on("/api/books", HTTP_GET, []() {
+  syncServer.on("/api/books", HTTP_GET, []() {
     scanBooks();
     String json = "[";
     for (int i = 0; i < bookCount; i++) {
@@ -3039,10 +2820,10 @@ void setupWebServer() {
       json += "\"";
     }
     json += "]";
-    server.send(200, "application/json", json);
+    syncServer.send(200, "application/json", json);
   });
 
-  server.on("/api/photos", HTTP_GET, []() {
+  syncServer.on("/api/photos", HTTP_GET, []() {
     scanPhotos();
     String json = "[";
     for (int i = 0; i < photoCount; i++) {
@@ -3052,81 +2833,47 @@ void setupWebServer() {
       json += "\"";
     }
     json += "]";
-    server.send(200, "application/json", json);
+    syncServer.send(200, "application/json", json);
   });
 
-  server.on("/photo", HTTP_GET, []() {
-    String name = server.arg("name");
+  syncServer.on("/photo", HTTP_GET, []() {
+    String name = syncServer.arg("name");
     if (!name.length() || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf("..") >= 0) {
-      server.send(400, "text/plain", "Invalid photo name");
+      syncServer.send(400, "text/plain", "Invalid photo name");
       return;
     }
     String lower = name;
     lower.toLowerCase();
     if (!lower.endsWith(".jpg") && !lower.endsWith(".jpeg")) {
-      server.send(400, "text/plain", "JPEG photos only");
+      syncServer.send(400, "text/plain", "JPEG photos only");
       return;
     }
     File f = storageFS->open(String("/photos/") + name, FILE_READ);
     if (!f) {
-      server.send(404, "text/plain", "Photo not found");
+      syncServer.send(404, "text/plain", "Photo not found");
       return;
     }
-    server.sendHeader("Content-Disposition", String("inline; filename=\"") + name + "\"");
-    server.streamFile(f, "image/jpeg");
+    syncServer.sendHeader("Content-Disposition", String("inline; filename=\"") + name + "\"");
+    syncServer.streamFile(f, "image/jpeg");
     f.close();
   });
 
-  server.on("/api/server", HTTP_GET, []() {
-    // Secrets are never sent back to the phone, only whether they are set.
-    String json = "{\"ssid\":\"" + jsonEscape(serverSsid) + "\",\"url\":\"" + jsonEscape(serverUrl) +
-                  "\",\"hasPass\":" + String(serverPass.length() ? "true" : "false") +
-                  ",\"hasToken\":" + String(serverToken.length() ? "true" : "false") + "}";
-    server.send(200, "application/json", json);
-  });
-
-  server.on("/api/server", HTTP_POST, []() {
-    String body = server.arg("plain");
-    String parts[4];
-    int start = 0;
-    for (int i = 0; i < 4; i++) {
-      int nl = body.indexOf('\n', start);
-      parts[i] = nl < 0 ? body.substring(start) : body.substring(start, nl);
-      parts[i].trim();
-      start = nl < 0 ? body.length() : nl + 1;
-    }
-    if (!parts[2].startsWith("http://")) {
-      server.send(400, "text/plain", "Relay address must start with http://");
-      return;
-    }
-    serverSsid = parts[0];
-    if (parts[1].length()) serverPass = parts[1];
-    serverUrl = parts[2];
-    while (serverUrl.endsWith("/")) serverUrl.remove(serverUrl.length() - 1);
-    if (parts[3].length()) serverToken = parts[3];
-    serverHasData = false;
-    serverLineCount = 0;
-    serverAskCount = 0;
-    bool ok = saveServerConfig();
-    server.send(ok ? 200 : 500, "text/plain", ok ? "OK" : "Save failed");
-  });
-
-  server.on("/api/exit", HTTP_POST, []() {
-    server.send(200, "text/plain", "OK");
+  syncServer.on("/api/exit", HTTP_POST, []() {
+    syncServer.send(200, "text/plain", "OK");
     syncExitRequested = true;
   });
 
-  server.on(
+  syncServer.on(
     "/upload",
     HTTP_POST,
     []() {
       if (uploadFile) uploadFile.close();
       scanBooks();
-      server.sendHeader("Location", "/");
-      server.send(303);
+      syncServer.sendHeader("Location", "/");
+      syncServer.send(303);
     },
     []() {
-      HTTPUpload& up = server.upload();
+      HTTPUpload& up = syncServer.upload();
       if (up.status == UPLOAD_FILE_START) {
         String filename = up.filename;
         filename.replace("/", "_");
@@ -3143,16 +2890,15 @@ void setupWebServer() {
   );
 
   // Captive portal style redirect for unknown URLs while connected to the device AP.
-  server.onNotFound([]() {
-    server.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true);
-    server.send(302, "text/plain", "");
+  syncServer.onNotFound([]() {
+    syncServer.sendHeader("Location", String("http://") + WiFi.softAPIP().toString(), true);
+    syncServer.send(302, "text/plain", "");
   });
 }
 
 void startSyncMode() {
   if (syncModeActive) return;
   stopCamera();
-  serverWifiOff();
 
   uint64_t chip = ESP.getEfuseMac();
   char id[7];
@@ -3165,7 +2911,7 @@ void startSyncMode() {
 
   IPAddress ip = WiFi.softAPIP();
   dnsServer.start(53, "*", ip);
-  server.begin();
+  syncServer.begin();
   syncExitRequested = false;
   syncModeActive = true;
   phoneConnected = false;
@@ -3178,7 +2924,7 @@ void startSyncMode() {
 void stopSyncMode() {
   if (!syncModeActive) return;
   dnsServer.stop();
-  server.stop();
+  syncServer.stop();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_OFF);
   syncModeActive = false;
@@ -3188,178 +2934,4 @@ void stopSyncMode() {
   loadNotifications();
   scanBooks();
   scanPhotos();
-}
-
-// -----------------------------------------------------------------------------
-// SERVER DASHBOARD: CONFIG, WI-FI AND RELAY REQUESTS
-// -----------------------------------------------------------------------------
-String pipeField(const String& line, int index) {
-  int start = 0;
-  for (int i = 0; i < index; i++) {
-    start = line.indexOf('|', start);
-    if (start < 0) return "";
-    start++;
-  }
-  int end = line.indexOf('|', start);
-  return end < 0 ? line.substring(start) : line.substring(start, end);
-}
-
-void loadServerConfig() {
-  String text = readTextFile("/server.txt", 1024);
-  String* fields[4] = {&serverSsid, &serverPass, &serverUrl, &serverToken};
-  int start = 0;
-  for (int i = 0; i < 4; i++) {
-    int nl = text.indexOf('\n', start);
-    *fields[i] = nl < 0 ? text.substring(start) : text.substring(start, nl);
-    fields[i]->trim();
-    start = nl < 0 ? text.length() : nl + 1;
-  }
-}
-
-bool saveServerConfig() {
-  return writeTextFile("/server.txt", serverSsid + "\n" + serverPass + "\n" + serverUrl + "\n" + serverToken + "\n");
-}
-
-bool serverConfigured() {
-  return serverSsid.length() && serverUrl.length() && serverToken.length();
-}
-
-bool serverWifiConnect() {
-  if (WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED) return true;
-  if (syncModeActive) stopSyncMode();
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(serverSsid.c_str(), serverPass.c_str());
-  unsigned long started = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - started < 15000UL) delay(100);
-  if (WiFi.status() != WL_CONNECTED) return false;
-  // Being online is a free chance to correct the clock; the date header uses it.
-  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-  return true;
-}
-
-void serverWifiOff() {
-  if (syncModeActive) return; // Sync Mode owns the radio as an access point.
-  if (WiFi.getMode() != WIFI_OFF) {
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-  }
-}
-
-// Returns the HTTP status, or a negative HTTPClient error code.
-int serverRequest(bool post, const char* path, const String& body, String& out, uint16_t timeoutMs) {
-  HTTPClient http;
-  if (!http.begin(serverUrl + path)) return -1;
-  http.setConnectTimeout(5000);
-  http.setTimeout(timeoutMs);
-  http.addHeader("Authorization", "Bearer " + serverToken);
-  int code = post ? http.POST(body) : http.GET();
-  if (code > 0) out = http.getString();
-  http.end();
-  return code;
-}
-
-String serverErrorText(int code) {
-  if (code == 401) return "Relay rejected the token. Check Sync settings.";
-  if (code < 0) return "Relay unreachable at " + serverUrl;
-  return "Relay error " + String(code);
-}
-
-void serverRefresh() {
-  if (!serverConfigured()) return;
-  if (!(WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED)) {
-    serverMessage = "Joining " + serverSsid + "...";
-    render(false);
-  }
-  serverLastFetchAt = millis();
-  if (!serverWifiConnect()) {
-    serverMessage = "Could not join Wi-Fi " + serverSsid;
-    return;
-  }
-
-  String body;
-  int code = serverRequest(false, "/ink/status", "", body, 15000);
-  serverLastFetchAt = millis();
-  if (code != 200) {
-    serverMessage = serverErrorText(code);
-    return;
-  }
-
-  serverLineCount = 0;
-  serverAskCount = 0;
-  int start = 0;
-  while (start < (int)body.length()) {
-    int nl = body.indexOf('\n', start);
-    if (nl < 0) nl = body.length();
-    String line = body.substring(start, nl);
-    line.trim();
-    start = nl + 1;
-    String kind = pipeField(line, 0);
-    if (kind == "TIME") {
-      serverUpdatedAt = pipeField(line, 1);
-    } else if (kind == "ASK") {
-      if (serverAskCount < SERVER_MAX_ASKS) {
-        serverAskIds[serverAskCount] = pipeField(line, 1);
-        serverAskLabels[serverAskCount] = pipeField(line, 2);
-        serverAskCount++;
-      }
-    } else if ((kind == "SITE" || kind == "RUN" || kind == "NEED") && serverLineCount < SERVER_MAX_LINES) {
-      serverLines[serverLineCount++] = line;
-    }
-  }
-  serverScroll = min(serverScroll, max(0, serverLineCount - SERVER_VISIBLE_ROWS));
-  serverHasData = true;
-  serverMessage = "";
-}
-
-// Word-wraps text into the answer pages, keeping the reply's own line breaks.
-void setServerAnswer(const String& text) {
-  serverAnswerLineCount = 0;
-  serverAnswerPage = 0;
-  int pos = 0;
-  int len = text.length();
-  while (pos <= len && serverAnswerLineCount < ANSWER_MAX_LINES) {
-    int nl = text.indexOf('\n', pos);
-    if (nl < 0) nl = len;
-    String para = text.substring(pos, nl);
-    pos = nl + 1;
-    para.trim();
-    if (!para.length()) {
-      // Keep one blank line between paragraphs, never at the top of the answer.
-      if (serverAnswerLineCount && serverAnswerLines[serverAnswerLineCount - 1].length())
-        serverAnswerLines[serverAnswerLineCount++] = "";
-      if (nl >= len) break;
-      continue;
-    }
-    int p = 0;
-    while (p < (int)para.length() && serverAnswerLineCount < ANSWER_MAX_LINES) {
-      int end = min(p + ANSWER_CHARS_PER_LINE, (int)para.length());
-      if (end < (int)para.length()) {
-        int space = para.lastIndexOf(' ', end);
-        if (space > p) end = space;
-      }
-      String chunk = para.substring(p, end);
-      chunk.trim();
-      serverAnswerLines[serverAnswerLineCount++] = chunk;
-      p = end;
-      while (p < (int)para.length() && para[p] == ' ') p++;
-    }
-    if (nl >= len) break;
-  }
-  while (serverAnswerLineCount && !serverAnswerLines[serverAnswerLineCount - 1].length()) serverAnswerLineCount--;
-}
-
-void serverAsk(int index) {
-  if (index < 0 || index >= serverAskCount) return;
-  serverAnswerTitle = serverAskLabels[index];
-  setServerAnswer("Asking Claude... this can take up to a minute.");
-  currentScreen = SCREEN_SERVER_ANSWER;
-  render(false);
-
-  if (!serverWifiConnect()) {
-    setServerAnswer("Could not join Wi-Fi " + serverSsid + ".");
-    return;
-  }
-  String answer;
-  int code = serverRequest(true, "/ink/ask", serverAskIds[index], answer, 60000);
-  setServerAnswer(code == 200 ? answer : serverErrorText(code));
 }
