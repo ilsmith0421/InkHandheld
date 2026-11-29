@@ -47,6 +47,9 @@
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
 #include <vector>
+#include <BLE.h>
+#include "host/ble_gatt.h"
+#include "os/os_mbuf.h"
 #include <time.h>
 #include <sys/time.h>
 
@@ -196,7 +199,10 @@ enum Screen {
   SCREEN_TIMER_SET,
   SCREEN_TIMER_RUN,
   SCREEN_SCAN,
-  SCREEN_SCAN_REVIEW
+  SCREEN_SCAN_REVIEW,
+  SCREEN_REMOTE,
+  SCREEN_REMOTE_SLIDES,
+  SCREEN_REMOTE_MUSIC
 };
 
 enum InputEvent {
@@ -206,6 +212,7 @@ enum InputEvent {
   INPUT_LEFT,
   INPUT_RIGHT,
   INPUT_SELECT,
+  INPUT_MEDIUM_PRESS,  // held about 0.6-1.5 s, then released: leaves the Remote screens
   INPUT_LONG_PRESS
 };
 
@@ -213,8 +220,8 @@ Screen currentScreen = SCREEN_HOME;
 int selectedIndex = 0;
 int fullRefreshCountdown = 0;
 
-enum HomeItem { HOME_TODAY, HOME_READER, HOME_WORKOUT, HOME_TIMER, HOME_PHOTOS, HOME_NOTIFICATIONS, HOME_SYNC, HOME_SETTINGS, HOME_COUNT };
-const char* const homeItems[HOME_COUNT] = {"Today", "Reader", "Workout", "Timer", "Photos", "Notifications", "Sync", "Settings"};
+enum HomeItem { HOME_TODAY, HOME_READER, HOME_WORKOUT, HOME_TIMER, HOME_PHOTOS, HOME_REMOTE, HOME_NOTIFICATIONS, HOME_SYNC, HOME_SETTINGS, HOME_COUNT };
+const char* const homeItems[HOME_COUNT] = {"Today", "Reader", "Workout", "Timer", "Photos", "Remote", "Notifications", "Sync", "Settings"};
 Screen syncReturnScreen = SCREEN_HOME;  // where Sync goes back to
 
 struct Goal {
@@ -237,6 +244,7 @@ int timezoneOffsetMinutes = 0; // JavaScript Date.getTimezoneOffset(): UTC - loc
 
 // The selected gallery image remains visible while the ESP32 is in deep sleep.
 String screensaverPhoto = "";
+String remoteLastHost;            // last Bluetooth host the Remote connected to
 
 String bookNames[24];
 int bookCount = 0;
@@ -531,6 +539,14 @@ String jsonEscape(const String& s);
 String readTextFile(const String& path, size_t maxBytes = 8192);
 bool writeTextFile(const String& path, const String& contents);
 void setupWebServer();
+void remoteStart();
+void remoteStop();
+void updateRemote();
+void handleRemoteInput(InputEvent ev);
+void drawRemoteMenu();
+void drawRemoteSlides();
+void drawRemoteMusic();
+void drawMenu(const char* const* items, int count, int selected, int top);
 void updateScanPreview();
 void handleScanInput(InputEvent ev);
 void drawScanLive();
@@ -771,6 +787,7 @@ void loop() {
   }
 
   updateScanPreview();
+  updateRemote();
 
   // Timer: the timer screen redraws once a second (partial refresh of the digits only);
   // other screens redraw when the status-bar minute text changes.
@@ -815,9 +832,8 @@ InputEvent readJoystickEvent() {
   }
   if (!down && buttonWasDown) {
     buttonWasDown = false;
-    if (!longPressFired && millis() - buttonDownAt >= 35) {
-      return INPUT_SELECT;
-    }
+    if (!longPressFired && millis() - buttonDownAt >= 600) return INPUT_MEDIUM_PRESS;
+    if (!longPressFired && millis() - buttonDownAt >= 35) return INPUT_SELECT;
   }
 
   int x = analogRead(JOY_X) - joyCenterX;
@@ -887,6 +903,8 @@ void closeSync() {
 }
 
 void handleInput(InputEvent ev) {
+  // Only the Remote's Slides and Music screens give a medium press its own meaning.
+  if (ev == INPUT_MEDIUM_PRESS && currentScreen != SCREEN_REMOTE_SLIDES && currentScreen != SCREEN_REMOTE_MUSIC) ev = INPUT_SELECT;
   migratedFileCount = 0;  // the one-time "Moved N files" footer goes away on first input
   lastInputAt = millis();
   if (ev == INPUT_LONG_PRESS) {
@@ -907,6 +925,7 @@ void handleInput(InputEvent ev) {
           case HOME_WORKOUT: currentScreen = SCREEN_WORKOUT_HUB; break;
           case HOME_TIMER: currentScreen = timerActive() ? SCREEN_TIMER_RUN : SCREEN_TIMER; selectedIndex = 0; break;
           case HOME_PHOTOS: currentScreen = SCREEN_PHOTO_HUB; break;
+          case HOME_REMOTE: currentScreen = SCREEN_REMOTE; selectedIndex = 0; remoteStart(); break;
           case HOME_NOTIFICATIONS: loadNotifications(); currentScreen = SCREEN_NOTIFICATIONS; selectedIndex = 0; break;
           case HOME_SYNC: openSync(SCREEN_HOME); break;
           case HOME_SETTINGS: currentScreen = SCREEN_SETTINGS; selectedIndex = 0; break;
@@ -1259,6 +1278,13 @@ void handleInput(InputEvent ev) {
       render(false);
       break;
 
+    case SCREEN_REMOTE:
+    case SCREEN_REMOTE_SLIDES:
+    case SCREEN_REMOTE_MUSIC:
+      handleRemoteInput(ev);
+      render(false);
+      break;
+
     case SCREEN_SCAN:
     case SCREEN_SCAN_REVIEW:
       handleScanInput(ev);
@@ -1441,6 +1467,12 @@ void drawHomeIcon(int item, int x, int y, uint16_t color) {
     ui.drawFastVLine(x + 8, y + 2, 2, color);
     ui.drawLine(x + 8, y + 10, x + 8, y + 6, color);
     ui.drawLine(x + 8, y + 10, x + 11, y + 10, color);
+  } else if (item == HOME_REMOTE) {  // Bluetooth rune
+    ui.drawLine(x + 8, y + 1, x + 8, y + 16, color);
+    ui.drawLine(x + 8, y + 1, x + 12, y + 5, color);
+    ui.drawLine(x + 12, y + 5, x + 4, y + 12, color);
+    ui.drawLine(x + 8, y + 16, x + 12, y + 12, color);
+    ui.drawLine(x + 12, y + 12, x + 4, y + 5, color);
   } else if (item == HOME_PHOTOS) {  // camera
     ui.drawRoundRect(x, y + 3, 17, 13, 2, color);
     ui.drawRect(x + 4, y + 1, 6, 3, color);
@@ -2219,6 +2251,18 @@ void drawCurrentScreen() {
       break;
     }
 
+    case SCREEN_REMOTE:
+      drawRemoteMenu();
+      break;
+
+    case SCREEN_REMOTE_SLIDES:
+      drawRemoteSlides();
+      break;
+
+    case SCREEN_REMOTE_MUSIC:
+      drawRemoteMusic();
+      break;
+
     case SCREEN_SCAN:
       drawScanLive();
       break;
@@ -2248,7 +2292,7 @@ void drawCurrentScreen() {
       ui.setCursor(TEXT_MARGIN_X, 92);
       ui.print("XIAO ESP32S3 Sense, 3.7 inch 416x240 e-paper");
       ui.setCursor(TEXT_MARGIN_X, 110);
-      ui.print("Today, reader, workout, timer, camera, phone sync");
+      ui.print("Today, reader, workout, timer, camera, scan, remote");
       ui.setCursor(TEXT_MARGIN_X, 136);
       ui.print(storageSummary());
       ui.setCursor(TEXT_MARGIN_X, 154);
@@ -2305,6 +2349,7 @@ void render(bool forceFull) {
 // -----------------------------------------------------------------------------
 void enterDeepSleep() {
   if (syncModeActive) stopSyncMode();
+  remoteStop();
 
   bool haveScreensaver = loadScreensaverThumbnail();
   ui.fillScreen(GxEPD_WHITE);
@@ -2581,7 +2626,8 @@ void reloadStorage() {
   scanPhotos();
 }
 
-// settings.json holds the device settings: {"timezoneOffsetMinutes":300,"screensaver":"IMG_00003.jpg"}
+// settings.json holds the device settings:
+// {"timezoneOffsetMinutes":300,"screensaver":"IMG_00003.jpg","remoteHost":"Ian's MacBook"}
 String jsonStringField(const String& json, const char* key) {
   String needle = String("\"") + key + "\":\"";
   int i = json.indexOf(needle);
@@ -2604,7 +2650,7 @@ bool jsonIntField(const String& json, const char* key, int& value) {
 
 void saveSettings() {
   writeTextFile(PATH_SETTINGS, "{\"timezoneOffsetMinutes\":" + String(timezoneOffsetMinutes) +
-                ",\"screensaver\":\"" + jsonEscape(screensaverPhoto) + "\"}\n");
+                ",\"screensaver\":\"" + jsonEscape(screensaverPhoto) + "\",\"remoteHost\":\"" + jsonEscape(remoteLastHost) + "\"}\n");
 }
 
 void loadSettings() {
@@ -2612,6 +2658,7 @@ void loadSettings() {
   if (json.length()) {
     jsonIntField(json, "timezoneOffsetMinutes", timezoneOffsetMinutes);
     screensaverPhoto = jsonStringField(json, "screensaver");
+    remoteLastHost = jsonStringField(json, "remoteHost");
     return;
   }
   // First boot after v0.6: fold the old one-value files into settings.json.
@@ -3531,6 +3578,7 @@ String timerStatusText() {
 // Flashes the whole panel black/white a few times, then shows the timer screen.
 void timerAlert() {
   stopCamera();
+  remoteStop();
   if (syncModeActive) stopSyncMode();
   currentScreen = SCREEN_TIMER_RUN;
   render(false);
@@ -4599,6 +4647,311 @@ void updateScanPreview() {
   if (!scanPreviewFrame()) photoBWValid = false;
   lastScanPreviewAt = millis();
   render(false);
+}
+
+// -----------------------------------------------------------------------------
+// BLUETOOTH REMOTE: BLE HID KEYBOARD + CONSUMER CONTROL
+// -----------------------------------------------------------------------------
+// The handheld pairs as a Bluetooth LE HID device (the ESP32-S3 has no Classic
+// Bluetooth) using the core's NimBLE-based BLE library. One report map holds a keyboard
+// (report 1: slide keys) and consumer control (report 2: media keys). Bonding keys are
+// kept by NimBLE, so a paired host reconnects on its own when the Remote screen opens.
+// BLE runs only while a Remote screen is open.
+
+// clang-format off
+static const uint8_t REMOTE_REPORT_MAP[] = {
+  // Keyboard, report ID 1: modifiers, reserved byte, six key slots.
+  0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01,
+  0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+  0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
+  0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+  0xC0,
+  // Consumer control, report ID 2: one bit per media key, two bits padding.
+  0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02,
+  0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x06,
+  0x09, 0xE9,  // volume up
+  0x09, 0xEA,  // volume down
+  0x09, 0xE2,  // mute
+  0x09, 0xCD,  // play / pause
+  0x09, 0xB5,  // next track
+  0x09, 0xB6,  // previous track
+  0x81, 0x02, 0x75, 0x02, 0x95, 0x01, 0x81, 0x01,
+  0xC0,
+};
+// clang-format on
+static const uint8_t CC_VOLUME_UP = 1 << 0, CC_VOLUME_DOWN = 1 << 1, CC_PLAY_PAUSE = 1 << 3, CC_NEXT = 1 << 4, CC_PREVIOUS = 1 << 5;
+static const uint8_t KEY_B = 0x05, KEY_F5 = 0x3E, KEY_PAGE_UP = 0x4B, KEY_PAGE_DOWN = 0x4E, KEY_RIGHT = 0x4F, KEY_LEFT = 0x50;
+
+BLECharacteristic remoteKeyboard;
+BLECharacteristic remoteConsumer;
+bool remoteStarted = false;
+volatile bool remoteConnected = false;
+volatile bool remoteChanged = false;       // set from BLE callbacks; loop() redraws
+volatile uint16_t remoteConnHandle = 0;
+volatile bool remoteNameReady = false;
+char remoteNameBuf[40];
+char remoteAddrBuf[24];
+unsigned long remoteConnectedAt = 0;
+bool remoteNameRequested = false;
+String remoteHostName;                     // name (or address) of the connected host
+int remoteSlide = 1;
+bool remoteShowStarted = false;            // first press in Slides sends F5, then B
+String remoteLastAction;
+bool remotePlaying = false;
+
+// GAP Device Name (0x2A00) of the connected host, read over the existing connection.
+int remoteNameReadCallback(uint16_t, const struct ble_gatt_error* error, struct ble_gatt_attr* attr, void*) {
+  if (error && error->status == 0 && attr && attr->om) {
+    uint16_t len = min((int)OS_MBUF_PKTLEN(attr->om), (int)sizeof(remoteNameBuf) - 1);
+    if (os_mbuf_copydata(attr->om, 0, len, remoteNameBuf) == 0) {
+      remoteNameBuf[len] = 0;
+      remoteNameReady = true;
+      remoteChanged = true;
+    }
+  }
+  return 0;
+}
+
+void remoteStart() {
+  if (remoteStarted) return;
+  if (!BLE.begin("Ink Handheld")) {
+    remoteLastAction = "Bluetooth did not start";
+    return;
+  }
+  BLESecurity security = BLE.getSecurity();
+  security.setIOCapability(BLEIOCapability::NoInputNoOutput);  // "Just Works" pairing
+  security.setAuthenticationMode(true, false, true);           // bond, no MITM, Secure Connections
+
+  BLEServer server = BLE.createServer();
+  server.onConnect([](BLEServer&, const BLEConnInfo& conn) {
+    remoteConnHandle = conn.getHandle();
+    snprintf(remoteAddrBuf, sizeof(remoteAddrBuf), "%s", conn.getAddress().toString().c_str());
+    remoteConnected = true;
+    remoteChanged = true;
+  });
+  server.onDisconnect([](BLEServer&, const BLEConnInfo&, uint8_t) {
+    remoteConnected = false;
+    remoteChanged = true;
+  });
+  server.advertiseOnDisconnect(true);
+
+  BLEHIDDevice hid(server);
+  hid.manufacturer("Ink Handheld");
+  hid.pnp(0x02, 0x303A, 0x8001, 0x0100);  // USB-IF vendor source, Espressif's vendor ID
+  hid.hidInfo(0x00, 0x01);
+  hid.reportMap(REMOTE_REPORT_MAP, sizeof(REMOTE_REPORT_MAP));
+  hid.setBatteryLevel(batteryPercent);
+  remoteKeyboard = hid.inputReport(1);
+  remoteConsumer = hid.inputReport(2);
+  server.start();
+
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.setAppearance(BLE_APPEARANCE_HID_KEYBOARD);
+  adv.setScanResponse(true);
+  adv.start();
+  remoteStarted = true;
+  remoteConnected = false;
+  remoteNameRequested = false;
+  remoteLastAction = "";
+  Serial.printf("Remote: BLE on, internal heap free %u bytes (largest block %u)\n",
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+}
+
+void remoteStop() {
+  if (!remoteStarted) return;
+  BLE.end(false);  // keeps controller memory so the Remote can start again later
+  remoteStarted = false;
+  remoteConnected = false;
+}
+
+// Called from loop(): notices connects, reads the host's name once, remembers it.
+void updateRemote() {
+  if (!remoteStarted) return;
+  if (remoteConnected && !remoteConnectedAt) {
+    remoteConnectedAt = millis();
+    remoteHostName = remoteAddrBuf;
+  }
+  if (!remoteConnected) {
+    remoteConnectedAt = 0;
+    remoteNameRequested = false;
+  }
+  // Ask for the name once the link has settled (pairing and encryption come first).
+  if (remoteConnected && !remoteNameRequested && millis() - remoteConnectedAt > 2000) {
+    remoteNameRequested = true;
+    static const ble_uuid16_t deviceName = BLE_UUID16_INIT(0x2A00);
+    ble_gattc_read_by_uuid(remoteConnHandle, 1, 0xFFFF, &deviceName.u, remoteNameReadCallback, nullptr);
+  }
+  if (remoteNameReady) {
+    remoteNameReady = false;
+    remoteHostName = remoteNameBuf;
+  }
+  if (remoteConnected && remoteHostName.length() && remoteHostName != remoteLastHost) {
+    remoteLastHost = remoteHostName;
+    saveSettings();
+  }
+  if (remoteChanged) {
+    remoteChanged = false;
+    render(false);
+  }
+}
+
+void remoteKey(uint8_t key) {
+  if (!remoteConnected) return;
+  uint8_t report[8] = {0, 0, key, 0, 0, 0, 0, 0};
+  remoteKeyboard.setValue(report, sizeof(report));
+  remoteKeyboard.notify();
+  delay(12);
+  memset(report, 0, sizeof(report));
+  remoteKeyboard.setValue(report, sizeof(report));
+  remoteKeyboard.notify();
+}
+
+void remoteMedia(uint8_t bits) {
+  if (!remoteConnected) return;
+  uint8_t report = bits;
+  remoteConsumer.setValue(&report, 1);
+  remoteConsumer.notify();
+  delay(12);
+  report = 0;
+  remoteConsumer.setValue(&report, 1);
+  remoteConsumer.notify();
+}
+
+String remoteStatusText() {
+  if (!remoteStarted) return "Bluetooth off";
+  if (remoteConnected) return "Connected: " + remoteHostName;
+  return "Pairing / waiting for a host";
+}
+
+static const char* const REMOTE_MENU[] = {"Slide clicker", "Music controls", "Forget paired hosts"};
+static const int REMOTE_MENU_COUNT = 3;
+
+void drawRemoteMenu() {
+  drawHeader("REMOTE");
+  ui.setCursor(TEXT_MARGIN_X, 54);
+  ui.print(fitText(remoteStatusText(), 63));
+  ui.setCursor(TEXT_MARGIN_X, 68);
+  if (remoteConnected) ui.print("Address " + String(remoteAddrBuf));
+  else if (remoteLastHost.length()) ui.print(fitText("Last host: " + remoteLastHost + " (reconnects by itself)", 63));
+  else ui.print("Pair from Bluetooth settings: \"Ink Handheld\"");
+  drawMenu(REMOTE_MENU, REMOTE_MENU_COUNT, selectedIndex, 86);
+  drawFooter("Press: choose   Left: back (Bluetooth off)");
+}
+
+// Status line shared by the Slides and Music screens.
+void drawRemoteStatus() {
+  ui.setCursor(TEXT_MARGIN_X, 52);
+  ui.print(fitText(remoteStatusText(), 63));
+}
+
+void drawRemoteSlides() {
+  drawHeader("SLIDES");
+  drawRemoteStatus();
+  ui.setCursor((UI_W - 5 * 6) / 2, 70);
+  ui.print("SLIDE");
+  String n = String(remoteSlide);
+  int size = n.length() > 2 ? 6 : 8;
+  ui.setTextSize(size);
+  ui.setCursor((UI_W - (int)n.length() * 6 * size) / 2, 86);
+  ui.print(n);
+  ui.setTextSize(1);
+  String hint = remoteConnected ? (remoteShowStarted ? "Press: black screen (B)" : "Press: start the show (F5)") : String("Waiting for the host to connect");
+  ui.setCursor((UI_W - (int)hint.length() * 6) / 2, 166);
+  ui.print(hint);
+  if (remoteLastAction.length()) {
+    ui.setCursor((UI_W - (int)remoteLastAction.length() * 6) / 2, 184);
+    ui.print(remoteLastAction);
+  }
+  drawFooter("Right/Down: next   Left/Up: previous   Hold 1 s: exit");
+}
+
+void drawRemoteMusic() {
+  drawHeader("MUSIC");
+  drawRemoteStatus();
+  // Play or pause symbol, as the host last heard it (a guess: the host may differ).
+  int cx = UI_W / 2, cy = 112;
+  if (remotePlaying) {
+    ui.fillRect(cx - 20, cy - 26, 14, 52, GxEPD_BLACK);
+    ui.fillRect(cx + 6, cy - 26, 14, 52, GxEPD_BLACK);
+  } else {
+    ui.fillTriangle(cx - 20, cy - 28, cx - 20, cy + 28, cx + 26, cy, GxEPD_BLACK);
+  }
+  ui.setCursor(cx - 120, cy - 4);
+  ui.print("< PREV");
+  ui.setCursor(cx + 84, cy - 4);
+  ui.print("NEXT >");
+  ui.setCursor(cx - 21, 64);
+  ui.print("VOL +");
+  ui.setCursor(cx - 21, 150);
+  ui.print("VOL -");
+  if (remoteLastAction.length()) {
+    ui.setTextSize(2);
+    ui.setCursor((UI_W - (int)remoteLastAction.length() * 12) / 2, 174);
+    ui.print(remoteLastAction);
+    ui.setTextSize(1);
+  }
+  drawFooter("Press: play/pause  L/R: track  U/D: volume  Hold 1 s: exit");
+}
+
+void handleRemoteInput(InputEvent ev) {
+  if (currentScreen == SCREEN_REMOTE) {
+    if (ev == INPUT_LEFT) {
+      remoteStop();
+      goHome(HOME_REMOTE);
+    } else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + REMOTE_MENU_COUNT) % REMOTE_MENU_COUNT;
+    else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % REMOTE_MENU_COUNT;
+    else if (ev == INPUT_SELECT || ev == INPUT_MEDIUM_PRESS) {
+      if (selectedIndex == 0) {
+        remoteSlide = 1;
+        remoteShowStarted = false;
+        remoteLastAction = "";
+        currentScreen = SCREEN_REMOTE_SLIDES;
+      } else if (selectedIndex == 1) {
+        remoteLastAction = "";
+        currentScreen = SCREEN_REMOTE_MUSIC;
+      } else if (remoteStarted) {
+        BLE.getSecurity().deleteAllBonds();
+        remoteLastHost = "";
+        saveSettings();
+        remoteStop();
+        remoteStart();
+        remoteLastAction = "Paired hosts forgotten";
+      }
+    }
+    return;
+  }
+  // Slides and Music: every direction and the press go to the host; a medium press
+  // (held about a second, then released) leaves.
+  if (ev == INPUT_MEDIUM_PRESS) {
+    currentScreen = SCREEN_REMOTE;
+    selectedIndex = 0;
+    return;
+  }
+  if (!remoteConnected) {
+    remoteLastAction = "Not connected";
+    return;
+  }
+  if (currentScreen == SCREEN_REMOTE_SLIDES) {
+    if (ev == INPUT_RIGHT || ev == INPUT_DOWN) {
+      remoteKey(ev == INPUT_RIGHT ? KEY_RIGHT : KEY_PAGE_DOWN);
+      remoteSlide++;
+      remoteLastAction = "";
+    } else if (ev == INPUT_LEFT || ev == INPUT_UP) {
+      remoteKey(ev == INPUT_LEFT ? KEY_LEFT : KEY_PAGE_UP);
+      remoteSlide = max(1, remoteSlide - 1);
+      remoteLastAction = "";
+    } else if (ev == INPUT_SELECT) {
+      remoteKey(remoteShowStarted ? KEY_B : KEY_F5);
+      remoteLastAction = remoteShowStarted ? "Sent B (black screen)" : "Sent F5 (start)";
+      remoteShowStarted = true;
+    }
+  } else if (currentScreen == SCREEN_REMOTE_MUSIC) {
+    if (ev == INPUT_SELECT) { remoteMedia(CC_PLAY_PAUSE); remotePlaying = !remotePlaying; remoteLastAction = remotePlaying ? "PLAY" : "PAUSE"; }
+    else if (ev == INPUT_RIGHT) { remoteMedia(CC_NEXT); remoteLastAction = "NEXT TRACK"; }
+    else if (ev == INPUT_LEFT) { remoteMedia(CC_PREVIOUS); remoteLastAction = "PREVIOUS TRACK"; }
+    else if (ev == INPUT_UP) { remoteMedia(CC_VOLUME_UP); remoteLastAction = "VOLUME +"; }
+    else if (ev == INPUT_DOWN) { remoteMedia(CC_VOLUME_DOWN); remoteLastAction = "VOLUME -"; }
+  }
 }
 
 // -----------------------------------------------------------------------------

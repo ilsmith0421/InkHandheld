@@ -57,9 +57,9 @@ The phone Sync page sends the phone time and timezone to the ESP32, allowing the
 
 ## Home menu
 
-The home menu contains Today, Reader, Workout, Timer, Photos, Notifications, Sync, and Settings.
+The home menu contains Today, Reader, Workout, Timer, Photos, Remote, Notifications, Sync, and Settings.
 
-Every item has an icon: a calendar, a book, a dumbbell, a stopwatch, a camera, a bell (with the stored notification count on the right), a phone for Sync and a gear for Settings. All eight fit on one screen.
+Every item has an icon: a calendar, a book, a dumbbell, a stopwatch, a camera, a Bluetooth rune, a bell (with the stored notification count on the right), a phone for Sync and a gear for Settings. All nine fit on one screen.
 
 ## General controls
 
@@ -227,6 +227,20 @@ How it works:
 - **PDF**: PDF 1.4, one page per scan page, each a 1-bit DeviceGray image compressed with **CCITT Group 4** (the fax / scanner standard; a typical text page is 15 to 60 KB), with the page size in points and a document info dictionary.
 - **Memory**: everything large lives in PSRAM. Decoding the full frame takes 3.84 MB at the peak (RGB565, converted in place to 1.92 MB of grey); the 1-bit page is about 170 KB; kept pages are held G4 compressed.
 
+## Bluetooth remote
+
+Remote turns the handheld into a Bluetooth LE keyboard and media remote for a phone or computer. (The ESP32-S3 has Bluetooth LE only, no Classic Bluetooth; every current phone and computer accepts BLE keyboards.) It uses the NimBLE-based BLE library that ships with the ESP32 board package, so no extra library is needed.
+
+**Pairing**: open Remote, then on the phone or computer open Bluetooth settings and pick **Ink Handheld** ("Just Works" pairing, no PIN). The pairing is remembered (up to 3 hosts) and a paired host reconnects by itself whenever the Remote screen is open. The Remote screen shows whether it is waiting or connected, the host's name (read from the host after it connects; iPhones report a generic name such as "iPhone") and address, and the last host it connected to. **Forget paired hosts** clears all pairings.
+
+**Slide clicker**: Right or Down = next slide (Right Arrow / Page Down), Left or Up = previous slide (Left Arrow / Page Up). The first press sends F5 (start the slide show), later presses send B (black screen on or off in PowerPoint and Google Slides). The slide number is shown big; it is counted on the handheld, so it can drift if you also use the computer's keyboard.
+
+**Music**: Press = play / pause, Right / Left = next / previous track, Up / Down = volume (HID consumer control usages 0xCD, 0xB5, 0xB6, 0xE9, 0xEA).
+
+Every direction and the press go to the host on those two screens, so to leave them **hold the press about a second and let go** (a medium press; holding 1.5 s still puts the handheld to sleep). Left on the Remote menu goes back to Home.
+
+**Battery**: Bluetooth is on only while a Remote screen is open; leaving it (or sleeping, or a timer alert) shuts the BLE stack down. The screens change only when something happens (a slide change redraws just the number, a partial refresh of about 56 rows).
+
 ## Settings
 
 Settings shows the storage in use with its free and total space (and the card's SPI clock), and offers Sleep now, Full refresh, Remount SD card (Check for SD card when none is mounted) and About.
@@ -245,7 +259,7 @@ The microSD card in the Sense expansion board is the handheld's storage. Everyth
 |---|---|
 | `/ink/today.txt` | Today list, one item per line, `[ ]` or `[x]` in front |
 | `/ink/notifications.txt` | Notifications, newest first |
-| `/ink/settings.json` | Device settings: timezone offset and the screen saver photo |
+| `/ink/settings.json` | Device settings: timezone offset, the screen saver photo and the last Remote host |
 | `/ink/books/` | Books, plain `.txt` files (Bible text too); copy books here from a computer |
 | `/ink/bookmarks/` | Bookmark offsets per book, named by a hash of the book's file name |
 | `/ink/photos/` | Full color JPEG originals, `IMG_00001.jpg` and up |
