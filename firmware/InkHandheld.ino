@@ -12,8 +12,11 @@
   3) Your display connector has CS, SDA/DIN, VCC, BUSY, D/C, SCL/CLK, GND and NO reset pin.
      Therefore EPD_RST is set to -1. If your board actually has RST, wire it to D5 and change
      EPD_RST below to D5 for more reliable wake/re-init behavior.
-  4) The XIAO Sense microSD expansion board is optional. If present, it shares the SPI bus and
-     uses GPIO21 as SD chip-select. If it fails to mount, firmware falls back to LittleFS.
+  4) The XIAO Sense microSD card is the main storage. It shares the SPI bus with the display and
+     uses GPIO21 as SD chip-select. All user data lives under /ink on the card (see README).
+     Without a card the same layout is kept in internal LittleFS as a small fallback, and the
+     status bar shows NO SD. Files left in LittleFS (or at the card root by v0.6) are moved
+     into /ink on the card at the next boot with a card.
 
   REQUIRED ARDUINO LIBRARIES
   --------------------------
@@ -40,6 +43,8 @@
 #include "img_converters.h"
 #include "esp_sleep.h"
 #include "driver/rtc_io.h"
+#include "driver/gpio.h"
+#include <vector>
 #include <time.h>
 #include <sys/time.h>
 
@@ -99,8 +104,25 @@ GxEPD2_BW<GxEPD2_370_GDEY037T03, GxEPD2_370_GDEY037T03::HEIGHT> display(
 // -----------------------------------------------------------------------------
 // STORAGE
 // -----------------------------------------------------------------------------
+// Everything the user owns lives under /ink, on the microSD card when one is present.
+#define INK_DIR "/ink"
+#define PATH_TODAY INK_DIR "/today.txt"
+#define PATH_NOTIFICATIONS INK_DIR "/notifications.txt"
+#define PATH_SETTINGS INK_DIR "/settings.json"
+#define DIR_BOOKS INK_DIR "/books"
+#define DIR_BOOKMARKS INK_DIR "/bookmarks"
+#define DIR_PHOTOS INK_DIR "/photos"
+#define DIR_THUMBS INK_DIR "/thumbs"
+#define DIR_WORKOUT INK_DIR "/workout"
+#define PATH_WORKOUT_STATE DIR_WORKOUT "/routine.csv"
+#define PATH_WORKOUT_HISTORY DIR_WORKOUT "/history.csv"
+#define DIR_CONFLICTS INK_DIR "/old"
+
 fs::FS* storageFS = &LittleFS;
 bool sdMounted = false;
+uint32_t sdClockHz = 0;          // SPI clock the card passed its read-back probe at
+bool storageFault = false;       // last write failed; shown in the status bar
+int migratedFileCount = 0;       // files moved into /ink at boot
 
 // -----------------------------------------------------------------------------
 // WIFI SYNC (PHONE ACCESS POINT + WEB PAGE)
@@ -405,8 +427,11 @@ String readerBookmarkPath();
 bool isCurrentBookBible();
 bool jumpToBibleVerse();
 bool jumpToChapter();
-void loadScreensaverSetting();
-void saveScreensaverSetting();
+void loadSettings();
+void saveSettings();
+void selectStorage();
+void reloadStorage();
+String storageSummary();
 void toggleCurrentPhotoScreensaver();
 bool loadScreensaverThumbnail();
 float readBatteryVoltage();
@@ -505,9 +530,14 @@ void setup() {
   delay(100);
 
   // The wake pin comes back as RTC IO after deep sleep. Return it to normal GPIO.
-  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
+  if (esp_sleep_get_wakeup_causes() & (1UL << ESP_SLEEP_WAKEUP_EXT0)) {
     rtc_gpio_deinit(GPIO_NUM_3);
   }
+
+  // Both chip selects were held high through deep sleep; release the holds.
+  gpio_hold_dis((gpio_num_t)EPD_CS);
+  gpio_hold_dis((gpio_num_t)SD_CS);
+  gpio_deep_sleep_hold_dis();
 
   pinMode(JOY_SW, INPUT_PULLUP);
   pinMode(EPD_CS, OUTPUT);
@@ -520,37 +550,20 @@ void setup() {
   analogSetPinAttenuation(JOY_Y, ADC_11db);
   analogSetPinAttenuation(BATTERY_ADC, ADC_11db);
 
-  // Hardware SPI pins on the XIAO ESP32S3 are D8/D9/D10.
-  SPI.begin(EPD_SCK, EPD_MISO, EPD_MOSI, EPD_CS);
+  // Hardware SPI pins on the XIAO ESP32S3 are D8/D9/D10, shared by the display and the
+  // card. Each driver toggles its own chip select; GxEPD2's own SPI.begin() is a no-op
+  // once the bus is up, so the pins set here stay in force.
+  SPI.begin(EPD_SCK, EPD_MISO, EPD_MOSI, -1);
+
+  // Storage before anything reads a file. The card is mounted before the display is
+  // initialised so an unconfigured card never sees display traffic on the shared bus.
+  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed");
+  selectStorage();
 
   // Init e-paper. Rotation 1 makes the 240x416 native panel 416x240 landscape.
   display.init(115200, true, 10, false);
   display.setRotation(1);
   display.setTextColor(GxEPD_BLACK);
-
-  // Internal flash filesystem is always available as a fallback.
-  if (!LittleFS.begin(true)) {
-    Serial.println("LittleFS mount failed");
-  }
-  LittleFS.mkdir("/books");
-  LittleFS.mkdir("/photos");
-  LittleFS.mkdir("/thumbs");
-  LittleFS.mkdir("/bookmarks");
-
-  // Optional Sense expansion microSD. It shares SPI with the display.
-  digitalWrite(EPD_CS, HIGH);
-  sdMounted = SD.begin(SD_CS, SPI, 8000000);
-  if (sdMounted) {
-    storageFS = &SD;
-    SD.mkdir("/books");
-    SD.mkdir("/photos");
-    SD.mkdir("/thumbs");
-    SD.mkdir("/bookmarks");
-    Serial.println("Using microSD storage");
-  } else {
-    storageFS = &LittleFS;
-    Serial.println("microSD not found; using LittleFS");
-  }
 
   setupWebServer();
   initializeDefaultRoutineOrder();
@@ -560,12 +573,7 @@ void setup() {
   loadWorkoutHistory();
   scanBooks();
   scanPhotos();
-  loadScreensaverSetting();
-  // v0.6 kept home Wi-Fi credentials for the removed Server dashboard here.
-  LittleFS.remove("/server.txt");
-  if (sdMounted) SD.remove("/server.txt");
-  String savedTz = readTextFile("/timezone.txt", 32);
-  if (savedTz.length()) timezoneOffsetMinutes = savedTz.toInt();
+  loadSettings();
   updateBattery(true);
 
   // Calibrate center while the stick is untouched.
@@ -580,7 +588,7 @@ void setup() {
 
   // If we woke because the joystick was pressed, wait for release so that wake does
   // not also trigger a Select event.
-  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
+  if (esp_sleep_get_wakeup_causes() & (1UL << ESP_SLEEP_WAKEUP_EXT0)) {
     while (digitalRead(JOY_SW) == LOW) delay(10);
     delay(80);
   }
@@ -1064,12 +1072,13 @@ void handleInput(InputEvent ev) {
 
     case SCREEN_SETTINGS:
       if (ev == INPUT_LEFT) { currentScreen = SCREEN_HOME; selectedIndex = 6; }
-      else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + 3) % 3;
-      else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % 3;
+      else if (ev == INPUT_UP) selectedIndex = (selectedIndex - 1 + 4) % 4;
+      else if (ev == INPUT_DOWN) selectedIndex = (selectedIndex + 1) % 4;
       else if (ev == INPUT_SELECT) {
         if (selectedIndex == 0) enterDeepSleep();
         if (selectedIndex == 1) { fullRefreshCountdown = 0; render(true); return; }
-        if (selectedIndex == 2) { currentScreen = SCREEN_ABOUT; selectedIndex = 0; }
+        if (selectedIndex == 2) reloadStorage();
+        if (selectedIndex == 3) { currentScreen = SCREEN_ABOUT; selectedIndex = 0; }
       }
       render(false);
       break;
@@ -1077,7 +1086,7 @@ void handleInput(InputEvent ev) {
     case SCREEN_ABOUT:
       if (ev == INPUT_LEFT || ev == INPUT_SELECT) {
         currentScreen = SCREEN_SETTINGS;
-        selectedIndex = 2;
+        selectedIndex = 3;
         render(false);
       }
       break;
@@ -1166,10 +1175,18 @@ void drawHeader(const char* title) {
   int battX = display.width() - 9 - batt.length() * 6;
   display.setCursor(battX, 11);
   display.print(batt);
+  int leftOfBattery = battX;
   if (phoneConnected) {
     int px = battX - 18;
+    leftOfBattery = px;
     display.drawRoundRect(px, 2, 9, 13, 2, GxEPD_WHITE);
     display.drawPixel(px + 4, 12, GxEPD_WHITE);
+  }
+  // Storage warning: no card (running from the small flash fallback) or a failed write.
+  const char* storageFlag = !sdMounted ? "NO SD" : (storageFault ? "SD ERROR" : "");
+  if (storageFlag[0]) {
+    display.setCursor(leftOfBattery - 12 - (int)strlen(storageFlag) * 6, 11);
+    display.print(storageFlag);
   }
 
   // Screen title centered on the lower row of the header.
@@ -1613,7 +1630,7 @@ void drawCurrentScreen() {
         display.setCursor(18, 116);
         display.print("Reader Tools > Bookmark saves the current page.");
       } else {
-        String path = "/books/" + bookNames[currentBook];
+        String path = DIR_BOOKS "/" + bookNames[currentBook];
         File bf = storageFS->open(path, FILE_READ);
         uint32_t size = bf ? bf.size() : 0;
         if (bf) bf.close();
@@ -1928,7 +1945,7 @@ void drawCurrentScreen() {
       display.setTextSize(1);
       display.setCursor(18, 126); display.print("Password: "); display.print(SYNC_PASSWORD);
       display.setCursor(18, 150); display.print("Then open: http://192.168.4.1");
-      display.setCursor(18, 178); display.print(sdMounted ? "Storage: microSD" : "Storage: internal flash");
+      display.setCursor(18, 178); display.print(sdMounted ? "Files go to /ink on the microSD card." : "No SD card: files go to internal flash.");
       display.setCursor(18, 202); display.print("Books, goals, notes, and full-color photos.");
       drawFooter("Press or Left: exit sync");
       break;
@@ -1936,8 +1953,11 @@ void drawCurrentScreen() {
 
     case SCREEN_SETTINGS: {
       drawHeader("SETTINGS");
-      const char* settingsItems[] = {"Sleep now", "Full refresh", "About"};
-      drawMenu(settingsItems, 3, selectedIndex, 70);
+      display.setTextSize(1);
+      display.setCursor(18, 56);
+      display.print(storageSummary());
+      const char* settingsItems[] = {"Sleep now", "Full refresh", sdMounted ? "Remount SD card" : "Check for SD card", "About"};
+      drawMenu(settingsItems, 4, selectedIndex, 80);
       drawFooter("Hold joystick anywhere to sleep");
       break;
     }
@@ -1950,7 +1970,7 @@ void drawCurrentScreen() {
       display.setCursor(18, 108); display.print("XIAO ESP32S3 Sense");
       display.setCursor(18, 130); display.print("3.7 inch 416x240 e-paper");
       display.setCursor(18, 152); display.print("Today, reader, workout, camera, phone sync");
-      display.setCursor(18, 182); display.print(sdMounted ? "Book storage: microSD" : "Book storage: LittleFS");
+      display.setCursor(18, 182); display.print(storageSummary());
       drawFooter("Press or Left: back");
       break;
     }
@@ -2008,6 +2028,16 @@ void enterDeepSleep() {
   WiFi.disconnect(true, true);
   WiFi.mode(WIFI_OFF);
 
+  // Unmount the card so nothing is left half-written, then hold both chip selects high
+  // through deep sleep so neither device sees a floating select line.
+  if (sdMounted) SD.end();
+  pinMode(SD_CS, OUTPUT);
+  digitalWrite(SD_CS, HIGH);
+  digitalWrite(EPD_CS, HIGH);
+  gpio_hold_en((gpio_num_t)SD_CS);
+  gpio_hold_en((gpio_num_t)EPD_CS);
+  gpio_deep_sleep_hold_en();
+
   // Wait for the long-press to be released, otherwise the LOW wake condition would
   // immediately wake the ESP32 again.
   while (digitalRead(JOY_SW) == LOW) delay(10);
@@ -2037,20 +2067,259 @@ String readTextFile(const String& path, size_t maxBytes) {
   return out;
 }
 
+// Writes through a temporary file so a power cut mid-write never leaves a half file.
 bool writeTextFile(const String& path, const String& contents) {
-  File f = storageFS->open(path, FILE_WRITE);
+  String tmp = path + ".tmp";
+  File f = storageFS->open(tmp, FILE_WRITE);
+  bool ok = f && f.print(contents) == contents.length();
+  if (f) f.close();
+  if (ok) {
+    storageFS->remove(path);
+    ok = storageFS->rename(tmp, path);
+  } else {
+    storageFS->remove(tmp);
+  }
+  storageFault = !ok;
+  return ok;
+}
+
+// -----------------------------------------------------------------------------
+// STORAGE: MICROSD FIRST, LITTLEFS FALLBACK, MIGRATION
+// -----------------------------------------------------------------------------
+bool sdProbe() {
+  // A write and read-back proves the clock works on this bus, not just card detection.
+  const char* path = INK_DIR "/.probe";
+  uint8_t out[512], in[512];
+  for (int i = 0; i < 512; i++) out[i] = (uint8_t)(i * 7 + 3);
+  File f = SD.open(path, FILE_WRITE);
   if (!f) return false;
-  f.print(contents);
+  bool ok = f.write(out, sizeof(out)) == sizeof(out);
   f.close();
+  f = SD.open(path, FILE_READ);
+  ok = ok && f && f.read(in, sizeof(in)) == sizeof(in) && memcmp(in, out, sizeof(in)) == 0;
+  if (f) f.close();
+  SD.remove(path);
+  return ok;
+}
+
+bool mountSD() {
+  // 20 MHz is used when the card passes the read-back probe with the display's lines on the
+  // same bus; slower clocks are tried if it does not.
+  static const uint32_t clocks[] = {20000000UL, 10000000UL, 4000000UL};
+  for (uint32_t hz : clocks) {
+    digitalWrite(EPD_CS, HIGH);
+    digitalWrite(SD_CS, HIGH);
+    if (SD.begin(SD_CS, SPI, hz, "/sd", 5, false) && SD.cardType() != CARD_NONE) {
+      SD.mkdir(INK_DIR);
+      if (sdProbe()) {
+        sdClockHz = hz;
+        return true;
+      }
+    }
+    SD.end();
+  }
+  sdClockHz = 0;
+  return false;
+}
+
+void makeInkDirs(fs::FS& fs) {
+  const char* dirs[] = {INK_DIR, DIR_BOOKS, DIR_BOOKMARKS, DIR_PHOTOS, DIR_THUMBS, DIR_WORKOUT};
+  for (const char* d : dirs) fs.mkdir(d);
+}
+
+void makeParentDirs(fs::FS& fs, const String& path) {
+  for (int slash = path.indexOf('/', 1); slash > 0; slash = path.indexOf('/', slash + 1)) {
+    fs.mkdir(path.substring(0, slash));
+  }
+}
+
+bool copyFile(fs::FS& src, const String& from, fs::FS& dst, const String& to) {
+  File in = src.open(from, FILE_READ);
+  if (!in) return false;
+  File out = dst.open(to, FILE_WRITE);
+  if (!out) {
+    in.close();
+    return false;
+  }
+  uint8_t buf[1024];
+  bool ok = true;
+  while (ok && in.available()) {
+    size_t n = in.read(buf, sizeof(buf));
+    ok = n > 0 && out.write(buf, n) == n;
+  }
+  in.close();
+  out.close();
+  if (!ok) dst.remove(to);
+  return ok;
+}
+
+// Moves a file or folder tree. A file that already exists at the destination is kept, and
+// the incoming copy goes under /ink/old/ instead, so nothing is overwritten or lost.
+void moveTree(fs::FS& src, fs::FS& dst, const String& from, const String& to) {
+  File f = src.open(from, FILE_READ);
+  if (!f) return;
+  bool sameFs = &src == &dst;
+  if (f.isDirectory()) {
+    std::vector<String> names;
+    for (File c = f.openNextFile(); c; c = f.openNextFile()) {
+      String name = c.name();
+      int slash = name.lastIndexOf('/');
+      names.push_back(slash >= 0 ? name.substring(slash + 1) : name);
+      c.close();
+    }
+    f.close();
+    if (sameFs && !dst.exists(to)) {
+      makeParentDirs(dst, to);
+      if (dst.rename(from, to)) {
+        migratedFileCount += names.size();
+        return;
+      }
+    }
+    dst.mkdir(to);
+    for (const String& name : names) moveTree(src, dst, from + "/" + name, to + "/" + name);
+    src.rmdir(from);
+    return;
+  }
+  f.close();
+  String target = to;
+  if (dst.exists(target)) {
+    String rel = to.startsWith(INK_DIR "/") ? to.substring(strlen(INK_DIR)) : to;
+    target = String(DIR_CONFLICTS) + rel;
+    for (int n = 2; dst.exists(target); n++) target = String(DIR_CONFLICTS) + rel + "." + String(n);
+  }
+  makeParentDirs(dst, target);
+  bool moved = sameFs ? dst.rename(from, target) : (copyFile(src, from, dst, target) && src.remove(from));
+  if (moved) migratedFileCount++;
+}
+
+// v0.6 kept every file at the filesystem root, on the card or in LittleFS.
+struct LegacyPath {
+  const char* from;
+  const char* to;
+};
+const LegacyPath LEGACY_PATHS[] = {
+  {"/goals.txt", PATH_TODAY},
+  {"/notifications.txt", PATH_NOTIFICATIONS},
+  {"/workout_state.csv", PATH_WORKOUT_STATE},
+  {"/workout_history.csv", PATH_WORKOUT_HISTORY},
+  {"/timezone.txt", INK_DIR "/timezone.txt"},  // folded into settings.json by loadSettings()
+  {"/screensaver.txt", INK_DIR "/screensaver.txt"},
+  {"/books", DIR_BOOKS},
+  {"/bookmarks", DIR_BOOKMARKS},
+  {"/photos", DIR_PHOTOS},
+  {"/thumbs", DIR_THUMBS},
+};
+
+void migrateLegacyLayout(fs::FS& src, fs::FS& dst) {
+  // The removed Server dashboard kept a home Wi-Fi password and token here.
+  src.remove("/server.txt");
+  for (const LegacyPath& p : LEGACY_PATHS) {
+    if (src.exists(p.from)) moveTree(src, dst, p.from, p.to);
+  }
+}
+
+void selectStorage() {
+  migratedFileCount = 0;
+  sdMounted = mountSD();
+  storageFS = sdMounted ? (fs::FS*)&SD : (fs::FS*)&LittleFS;
+  if (sdMounted) {
+    migrateLegacyLayout(SD, SD);
+    migrateLegacyLayout(LittleFS, SD);
+    // Data written to the LittleFS fallback while no card was present moves to the card.
+    if (LittleFS.exists(INK_DIR)) moveTree(LittleFS, SD, INK_DIR, INK_DIR);
+  } else {
+    migrateLegacyLayout(LittleFS, LittleFS);
+  }
+  makeInkDirs(*storageFS);
+  storageFault = false;
+  Serial.printf("Storage: %s", sdMounted ? "microSD" : "LittleFS (no SD card)");
+  if (sdMounted) Serial.printf(" at %lu MHz", (unsigned long)(sdClockHz / 1000000UL));
+  Serial.printf(", %d files migrated\n", migratedFileCount);
+}
+
+uint64_t storageTotalBytes() { return sdMounted ? SD.totalBytes() : (uint64_t)LittleFS.totalBytes(); }
+uint64_t storageUsedBytes() { return sdMounted ? SD.usedBytes() : (uint64_t)LittleFS.usedBytes(); }
+uint64_t storageFreeBytes() {
+  uint64_t total = storageTotalBytes(), used = storageUsedBytes();
+  return total > used ? total - used : 0;
+}
+
+String formatBytes(uint64_t bytes) {
+  char buf[16];
+  if (bytes >= 1000000000ULL) snprintf(buf, sizeof(buf), "%.1f GB", bytes / 1e9);
+  else if (bytes >= 1000000ULL) snprintf(buf, sizeof(buf), "%.1f MB", bytes / 1e6);
+  else snprintf(buf, sizeof(buf), "%lu KB", (unsigned long)(bytes / 1000ULL));
+  return String(buf);
+}
+
+// "microSD: 27.1 GB free of 29.7 GB" or "No SD card: 1.2 MB free in flash".
+String storageSummary() {
+  if (sdMounted) return "microSD: " + formatBytes(storageFreeBytes()) + " free of " + formatBytes(storageTotalBytes());
+  return "No SD card: " + formatBytes(storageFreeBytes()) + " free in flash";
+}
+
+// Remount (for example after a card is inserted), then reload everything kept on storage.
+void reloadStorage() {
+  if (sdMounted) SD.end();
+  selectStorage();
+  loadSettings();
+  loadGoals();
+  loadNotifications();
+  loadWorkoutData();
+  loadWorkoutHistory();
+  scanBooks();
+  scanPhotos();
+}
+
+// settings.json holds the device settings: {"timezoneOffsetMinutes":300,"screensaver":"IMG_00003.jpg"}
+String jsonStringField(const String& json, const char* key) {
+  String needle = String("\"") + key + "\":\"";
+  int i = json.indexOf(needle);
+  if (i < 0) return "";
+  String out;
+  for (i += needle.length(); i < (int)json.length() && json[i] != '"'; i++) {
+    if (json[i] == '\\' && i + 1 < (int)json.length()) i++;
+    out += json[i];
+  }
+  return out;
+}
+
+bool jsonIntField(const String& json, const char* key, int& value) {
+  String needle = String("\"") + key + "\":";
+  int i = json.indexOf(needle);
+  if (i < 0) return false;
+  value = json.substring(i + needle.length()).toInt();
   return true;
+}
+
+void saveSettings() {
+  writeTextFile(PATH_SETTINGS, "{\"timezoneOffsetMinutes\":" + String(timezoneOffsetMinutes) +
+                ",\"screensaver\":\"" + jsonEscape(screensaverPhoto) + "\"}\n");
+}
+
+void loadSettings() {
+  String json = readTextFile(PATH_SETTINGS, 1024);
+  if (json.length()) {
+    jsonIntField(json, "timezoneOffsetMinutes", timezoneOffsetMinutes);
+    screensaverPhoto = jsonStringField(json, "screensaver");
+    return;
+  }
+  // First boot after v0.6: fold the old one-value files into settings.json.
+  String tz = readTextFile(INK_DIR "/timezone.txt", 32);
+  if (tz.length()) timezoneOffsetMinutes = tz.toInt();
+  screensaverPhoto = readTextFile(INK_DIR "/screensaver.txt", 128);
+  screensaverPhoto.trim();
+  saveSettings();
+  storageFS->remove(INK_DIR "/timezone.txt");
+  storageFS->remove(INK_DIR "/screensaver.txt");
 }
 
 void loadGoals() {
   goalCount = 0;
-  String raw = readTextFile("/goals.txt", 6000);
+  String raw = readTextFile(PATH_TODAY, 6000);
   if (!raw.length()) {
     raw = "[ ] Review today's priorities\n[ ] Read for 20 minutes\n[ ] Workout";
-    writeTextFile("/goals.txt", raw);
+    writeTextFile(PATH_TODAY, raw);
   }
 
   int start = 0;
@@ -2077,7 +2346,7 @@ void saveGoals() {
     raw += goals[i].text;
     if (i < goalCount - 1) raw += '\n';
   }
-  writeTextFile("/goals.txt", raw);
+  writeTextFile(PATH_TODAY, raw);
 }
 
 void clearCompletedGoals() {
@@ -2093,7 +2362,7 @@ void clearCompletedGoals() {
 
 void loadNotifications() {
   notificationCount = 0;
-  String raw = readTextFile("/notifications.txt", 4000);
+  String raw = readTextFile(PATH_NOTIFICATIONS, 4000);
   int start = 0;
   while (start < (int)raw.length() && notificationCount < 8) {
     int end = raw.indexOf('\n', start);
@@ -2112,12 +2381,12 @@ void appendNotification(const String& note) {
     raw += '\n';
     raw += notifications[i];
   }
-  writeTextFile("/notifications.txt", raw);
+  writeTextFile(PATH_NOTIFICATIONS, raw);
   loadNotifications();
 }
 
 void clearNotifications() {
-  writeTextFile("/notifications.txt", "");
+  writeTextFile(PATH_NOTIFICATIONS, "");
   notificationCount = 0;
 }
 
@@ -2133,11 +2402,11 @@ void saveWorkoutData() {
            "," + String(routineRank[i]) + "," + String(exerciseLastSetReps[i]) + "," + String(exerciseLastSetWeight[i]);
     if (i < EXERCISE_COUNT - 1) raw += '\n';
   }
-  writeTextFile("/workout_state.csv", raw);
+  writeTextFile(PATH_WORKOUT_STATE, raw);
 }
 
 void loadWorkoutData() {
-  String raw = readTextFile("/workout_state.csv", 14000);
+  String raw = readTextFile(PATH_WORKOUT_STATE, 14000);
   if (!raw.length()) {
     saveWorkoutData();
     return;
@@ -2188,12 +2457,12 @@ void saveWorkoutHistory() {
            "," + String(h.finalReps) + "," + String(h.finalWeight);
     if (i < workoutHistoryCount - 1) raw += '\n';
   }
-  writeTextFile("/workout_history.csv", raw);
+  writeTextFile(PATH_WORKOUT_HISTORY, raw);
 }
 
 void loadWorkoutHistory() {
   workoutHistoryCount = 0;
-  String raw = readTextFile("/workout_history.csv", 8000);
+  String raw = readTextFile(PATH_WORKOUT_HISTORY, 8000);
   int start = 0;
   while (start < (int)raw.length() && workoutHistoryCount < 20) {
     int end = raw.indexOf('\n', start);
@@ -2250,9 +2519,9 @@ void logWorkoutEntry() {
 
 void scanBooks() {
   bookCount = 0;
-  File dir = storageFS->open("/books");
+  File dir = storageFS->open(DIR_BOOKS);
   if (!dir || !dir.isDirectory()) {
-    storageFS->mkdir("/books");
+    storageFS->mkdir(DIR_BOOKS);
     return;
   }
 
@@ -2275,7 +2544,7 @@ void scanBooks() {
 }
 
 String readerBookmarkPath() {
-  if (currentBook < 0 || currentBook >= bookCount) return "/bookmarks/unknown.txt";
+  if (currentBook < 0 || currentBook >= bookCount) return DIR_BOOKMARKS "/unknown.txt";
   uint32_t h = 2166136261UL;
   String name = bookNames[currentBook];
   for (size_t i = 0; i < name.length(); i++) {
@@ -2283,7 +2552,7 @@ String readerBookmarkPath() {
     h *= 16777619UL;
   }
   char buf[40];
-  snprintf(buf, sizeof(buf), "/bookmarks/%08lX.txt", (unsigned long)h);
+  snprintf(buf, sizeof(buf), DIR_BOOKMARKS "/%08lX.txt", (unsigned long)h);
   return String(buf);
 }
 
@@ -2338,14 +2607,14 @@ bool isCurrentBookBible() {
   String n = bookNames[currentBook];
   n.toLowerCase();
   if (n.indexOf("bible") >= 0 || n.indexOf("kjv") >= 0 || n.indexOf("esv") >= 0 || n.indexOf("niv") >= 0) return true;
-  String sample = readTextFile("/books/" + bookNames[currentBook], 16000);
+  String sample = readTextFile(DIR_BOOKS "/" + bookNames[currentBook], 16000);
   sample.toLowerCase();
   return sample.indexOf("genesis 1:1") >= 0 || sample.indexOf("matthew 1:1") >= 0 || sample.indexOf("john 1:1") >= 0;
 }
 
 bool jumpToBibleVerse() {
   if (currentBook < 0 || currentBook >= bookCount) return false;
-  String path = "/books/" + bookNames[currentBook];
+  String path = DIR_BOOKS "/" + bookNames[currentBook];
   File f = storageFS->open(path, FILE_READ);
   if (!f) {
     bibleLookupMessage = "Could not open this book.";
@@ -2378,7 +2647,7 @@ bool jumpToBibleVerse() {
 
 bool jumpToChapter() {
   if (currentBook < 0 || currentBook >= bookCount) return false;
-  String path = "/books/" + bookNames[currentBook];
+  String path = DIR_BOOKS "/" + bookNames[currentBook];
   File f = storageFS->open(path, FILE_READ);
   if (!f) { bibleLookupMessage = "Could not open this book."; return false; }
   String target = "chapter " + String(bibleChapter);
@@ -2420,7 +2689,7 @@ void openBook(int index) {
 void loadReaderPage(uint32_t offset, bool recordPrevious) {
   if (currentBook < 0 || currentBook >= bookCount) return;
   readerMessage = "";
-  String path = "/books/" + bookNames[currentBook];
+  String path = DIR_BOOKS "/" + bookNames[currentBook];
   File f = storageFS->open(path, FILE_READ);
   if (!f) {
     readerPageText = "Could not open this book.";
@@ -2468,10 +2737,10 @@ void loadReaderPage(uint32_t offset, bool recordPrevious) {
 // -----------------------------------------------------------------------------
 void scanPhotos() {
   photoCount = 0;
-  File dir = storageFS->open("/photos");
+  File dir = storageFS->open(DIR_PHOTOS);
   if (!dir || !dir.isDirectory()) {
-    storageFS->mkdir("/photos");
-    storageFS->mkdir("/thumbs");
+    storageFS->mkdir(DIR_PHOTOS);
+    storageFS->mkdir(DIR_THUMBS);
     return;
   }
 
@@ -2660,14 +2929,19 @@ bool capturePhoto() {
   }
   char filename[24];
   snprintf(filename, sizeof(filename), "IMG_%05d.jpg", maxId + 1);
-  String photoPath = String("/photos/") + filename;
+  String photoPath = String(DIR_PHOTOS "/") + filename;
 
   bool saved = false;
-  File out = storageFS->open(photoPath, FILE_WRITE);
-  if (out) {
-    saved = out.write(fb->buf, fb->len) == fb->len;
-    out.close();
+  // Keep a margin so a full fallback flash never blocks saving the Today list or settings.
+  if (storageFreeBytes() > fb->len + PHOTO_BW_BYTES + 65536) {
+    File out = storageFS->open(photoPath, FILE_WRITE);
+    if (out) {
+      saved = out.write(fb->buf, fb->len) == fb->len;
+      out.close();
+      if (!saved) storageFS->remove(photoPath);
+    }
   }
+  storageFault = !saved;
 
   bool thumbOK = frameToBW(fb);
   esp_camera_fb_return(fb);
@@ -2675,7 +2949,7 @@ bool capturePhoto() {
   if (saved && thumbOK) {
     String stem = String(filename);
     stem.replace(".jpg", ".bin");
-    File thumb = storageFS->open(String("/thumbs/") + stem, FILE_WRITE);
+    File thumb = storageFS->open(String(DIR_THUMBS "/") + stem, FILE_WRITE);
     if (thumb) {
       thumb.write(photoBW, sizeof(photoBW));
       thumb.close();
@@ -2696,7 +2970,7 @@ bool loadPhotoThumbnail(int index) {
   String stem = photoNames[index];
   int dot = stem.lastIndexOf('.');
   if (dot >= 0) stem = stem.substring(0, dot);
-  String path = "/thumbs/" + stem + ".bin";
+  String path = DIR_THUMBS "/" + stem + ".bin";
   File f = storageFS->open(path, FILE_READ);
   if (!f || f.size() != PHOTO_BW_BYTES) {
     if (f) f.close();
@@ -2709,20 +2983,11 @@ bool loadPhotoThumbnail(int index) {
   return photoBWValid;
 }
 
-void loadScreensaverSetting() {
-  screensaverPhoto = readTextFile("/screensaver.txt", 128);
-  screensaverPhoto.trim();
-}
-
-void saveScreensaverSetting() {
-  writeTextFile("/screensaver.txt", screensaverPhoto);
-}
-
 void toggleCurrentPhotoScreensaver() {
   if (photoIndex < 0 || photoIndex >= photoCount) return;
   if (screensaverPhoto == photoNames[photoIndex]) screensaverPhoto = "";
   else screensaverPhoto = photoNames[photoIndex];
-  saveScreensaverSetting();
+  saveSettings();
 }
 
 bool loadScreensaverThumbnail() {
@@ -2732,7 +2997,7 @@ bool loadScreensaverThumbnail() {
     if (photoNames[i] == screensaverPhoto) return loadPhotoThumbnail(i);
   }
   screensaverPhoto = "";
-  saveScreensaverSetting();
+  saveSettings();
   return false;
 }
 
@@ -2761,7 +3026,7 @@ void setupWebServer() {
     scanBooks();
     scanPhotos();
     updateBattery(true);
-    String json = "{\"storage\":\"" + String(sdMounted ? "microSD" : "LittleFS") +
+    String json = "{\"storage\":\"" + jsonEscape(storageSummary()) +
                   "\",\"battery\":" + String(batteryPercent) +
                   ",\"books\":" + String(bookCount) +
                   ",\"photos\":" + String(photoCount) +
@@ -2780,7 +3045,7 @@ void setupWebServer() {
       settimeofday(&tv, nullptr);
       if (offset != timezoneOffsetMinutes) {
         timezoneOffsetMinutes = offset;
-        writeTextFile("/timezone.txt", String(timezoneOffsetMinutes));
+        saveSettings();
       }
       statusRefreshRequested = true;
     }
@@ -2788,7 +3053,7 @@ void setupWebServer() {
   });
 
   syncServer.on("/api/goals", HTTP_GET, []() {
-    syncServer.send(200, "text/plain", readTextFile("/goals.txt", 6000));
+    syncServer.send(200, "text/plain", readTextFile(PATH_TODAY, 6000));
   });
 
   syncServer.on("/api/goals", HTTP_POST, []() {
@@ -2797,7 +3062,7 @@ void setupWebServer() {
       syncServer.send(413, "text/plain", "List too large");
       return;
     }
-    bool ok = writeTextFile("/goals.txt", body);
+    bool ok = writeTextFile(PATH_TODAY, body);
     loadGoals();
     syncServer.send(ok ? 200 : 500, "text/plain", ok ? "OK" : "Save failed");
   });
@@ -2848,7 +3113,7 @@ void setupWebServer() {
       syncServer.send(400, "text/plain", "JPEG photos only");
       return;
     }
-    File f = storageFS->open(String("/photos/") + name, FILE_READ);
+    File f = storageFS->open(String(DIR_PHOTOS "/") + name, FILE_READ);
     if (!f) {
       syncServer.send(404, "text/plain", "Photo not found");
       return;
@@ -2879,10 +3144,16 @@ void setupWebServer() {
         filename.replace("/", "_");
         filename.replace("\\", "_");
         if (!filename.length()) filename = "book.txt";
-        String path = "/books/" + filename;
+        String path = DIR_BOOKS "/" + filename;
         uploadFile = storageFS->open(path, FILE_WRITE);
       } else if (up.status == UPLOAD_FILE_WRITE) {
-        if (uploadFile) uploadFile.write(up.buf, up.currentSize);
+        if (uploadFile && uploadFile.write(up.buf, up.currentSize) != up.currentSize) {
+          // Storage full or card error: drop the partial book.
+          String path = String(DIR_BOOKS "/") + uploadFile.name();
+          uploadFile.close();
+          storageFS->remove(path);
+          storageFault = true;
+        }
       } else if (up.status == UPLOAD_FILE_END || up.status == UPLOAD_FILE_ABORTED) {
         if (uploadFile) uploadFile.close();
       }

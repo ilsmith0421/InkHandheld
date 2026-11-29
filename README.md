@@ -71,7 +71,7 @@ Circular menus select immediately when the joystick is pushed toward an item. No
 
 Today is now a proper navigable checklist.
 
-Use Up and Down to move through items. Press toggles the highlighted item checked or unchecked. A **CLEAR COMPLETED** button appears at the bottom. Selecting it permanently removes checked items from the current Today list and rewrites `/goals.txt` with only the remaining items.
+Use Up and Down to move through items. Press toggles the highlighted item checked or unchecked. A **CLEAR COMPLETED** button appears at the bottom. Selecting it permanently removes checked items from the current Today list and rewrites `/ink/today.txt` with only the remaining items.
 
 ## Workout hub
 
@@ -117,7 +117,7 @@ When an exercise is logged during a routine, the firmware immediately opens the 
 
 ## Reader navigation
 
-Books are plain `.txt` files stored in `/books`.
+Books are plain `.txt` files stored in `/ink/books` on the microSD card.
 
 While inside a book:
 
@@ -134,7 +134,7 @@ Reader Tools is a circular menu with Bookmark, Bookmarks, Lookup, and Back.
 
 Every book can store up to sixteen bookmark positions. Bookmark toggles the current page. The Bookmarks screen lets Up and Down navigate saved bookmarks, Press open one, Right delete one, and Left return.
 
-Bookmarks are stored under `/bookmarks` using a hash of the filename.
+Bookmarks are stored under `/ink/bookmarks` using a hash of the filename.
 
 ## Chapter lookup and Bible lookup
 
@@ -148,7 +148,7 @@ A filename containing terms such as `Bible`, `KJV`, `ESV`, or `NIV` is recognize
 
 ## Notifications
 
-The notification screen is navigable with Up and Down. A **CLEAR NOTIFICATIONS** button appears beneath the list. Selecting it clears `/notifications.txt` and resets the displayed count.
+The notification screen is navigable with Up and Down. A **CLEAR NOTIFICATIONS** button appears beneath the list. Selecting it clears `/ink/notifications.txt` and resets the displayed count.
 
 ## Photos
 
@@ -156,7 +156,7 @@ The Photos wheel uses Up for Camera, Right for Gallery, Down for Phone Sync, and
 
 The camera preview targets roughly one e paper update per second. Capturing a photo stores the original full color JPEG and a separate black and white e paper thumbnail.
 
-Color JPEGs are stored in `/photos`. E paper thumbnails are stored in `/thumbs`.
+Color JPEGs are stored in `/ink/photos`. E paper thumbnails are stored in `/ink/thumbs`.
 
 The thumbnail size is 400 x 168 so it fits cleanly inside the 416 x 240 layout with the status and control areas.
 
@@ -172,19 +172,29 @@ Sync Mode creates a WiFi network named `INK-xxxxxx` with password `inkdevice`. C
 
 The phone page can edit Today's list, upload `.txt` books, send notifications, browse or save original color photos, and update the handheld date from the phone clock.
 
-## Storage files
+## Storage: microSD card
 
-| Path | Purpose |
+The microSD card in the Sense expansion board is the handheld's storage. Everything you own lives in one folder, `/ink`, so the card can be read, backed up or filled from a computer:
+
+| Path on the card | Contents |
 |---|---|
-| `/books` | Text books and Bible files |
-| `/bookmarks` | Per book bookmark offsets |
-| `/photos` | Full color JPEG originals |
-| `/thumbs` | Black and white e paper thumbnails |
-| `/screensaver.txt` | Selected sleep screen saver photo |
-| `/goals.txt` | Today list |
-| `/notifications.txt` | Notifications |
-| `/workout_state.csv` | Exercise values, routine order, and final set values |
-| `/workout_history.csv` | Recent workout history |
-| `/timezone.txt` | Phone timezone offset |
+| `/ink/today.txt` | Today list, one item per line, `[ ]` or `[x]` in front |
+| `/ink/notifications.txt` | Notifications, newest first |
+| `/ink/settings.json` | Device settings: timezone offset and the screen saver photo |
+| `/ink/books/` | Books, plain `.txt` files (Bible text too); copy books here from a computer |
+| `/ink/bookmarks/` | Bookmark offsets per book, named by a hash of the book's file name |
+| `/ink/photos/` | Full color JPEG originals, `IMG_00001.jpg` and up |
+| `/ink/thumbs/` | Black and white e-paper versions of the photos (`.bin`, 400 x 168, 1 bit) |
+| `/ink/workout/routine.csv` | Exercise values, routine order and final set values |
+| `/ink/workout/history.csv` | Recent workout history |
+| `/ink/old/` | Only if needed: files the migration found twice (the card's copy is kept in place) |
 
-A microSD card is strongly recommended for photos and books. If the Sense microSD does not mount, the sketch falls back to LittleFS.
+Use a FAT32 (or exFAT) card. The firmware mounts it at boot, and after every wake, since deep sleep restarts the ESP32.
+
+**Without a card** the handheld still works: it keeps the same `/ink` layout in the internal LittleFS flash (about 1.5 MB), the status bar shows **NO SD**, and Settings shows how much flash is left. Photos are refused when the flash is nearly full, so the Today list and settings can always be saved. **SD ERROR** in the status bar means the last write failed (card full, removed or faulty).
+
+**Inserting a card later**: Settings > Check for SD card mounts it without a restart (or just restart). Settings shows free and total card space and lets you remount the card after swapping it.
+
+**Migration**: at every boot with a card, files still in the internal flash (written while no card was present, or by v0.6 and earlier) are moved into `/ink` on the card, and v0.6 files at the card's root (`/books`, `/photos`, `/goals.txt`, ...) are moved into `/ink`. `timezone.txt` and `screensaver.txt` are folded into `settings.json`. Nothing is overwritten: when a file already exists on the card, the card's copy stays and the incoming one is put under `/ink/old/`. The old Server dashboard file `/server.txt`, which held a Wi-Fi password, is deleted.
+
+**Shared SPI bus**: the card and the display share SCK, MOSI and MISO (D8, D9, D10) with separate chip selects (GPIO21 for the card, D3 for the display). Both selects are driven high before anything else, the card is mounted before the display is initialised, every transfer uses its own SPI transaction, and both selects are held high through deep sleep. The card runs at **20 MHz** when it passes a write and read-back test at that speed, otherwise at 10 or 4 MHz (Serial prints the speed chosen at boot). The old firmware used 8 MHz.
