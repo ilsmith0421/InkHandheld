@@ -57,8 +57,8 @@
 // PIN MAP
 // -----------------------------------------------------------------------------
 // Joystick
-static const int JOY_X  = D0;   // XIAO D0 = GPIO1, ADC
-static const int JOY_Y  = D1;   // XIAO D1 = GPIO2, ADC
+static const int JOY_X  = D1;   // XIAO D1 = GPIO2, ADC (VRx)
+static const int JOY_Y  = D0;   // XIAO D0 = GPIO1, ADC (VRy)
 static const int JOY_SW = D2;   // XIAO D2 = GPIO3, active LOW, deep-sleep wake
 
 // Battery monitor. The original XIAO ESP32S3 Sense does not expose a dedicated
@@ -129,7 +129,7 @@ GFXcanvas1 ui(UI_W, UI_H);
 uint8_t shownFrame[(UI_W + 7) / 8 * UI_H];
 bool shownFrameValid = false;
 static const int FULL_REFRESH_EVERY = 30;        // partial updates between ghost-clearing full refreshes
-static const int CAMERA_FULL_REFRESH_EVERY = 10; // the live preview ghosts sooner
+static const int CAMERA_FULL_REFRESH_EVERY = 20; // live preview (Ian's build: 20, not 10)
 static const int TIMER_FULL_REFRESH_EVERY = 120; // running timer: only the digit band changes each second
 typedef void (*RowDrawer)(int index, int y, bool selected);
 
@@ -469,7 +469,7 @@ int joyCenterY = 2048;
 const int JOY_DEADZONE = 650;
 const int JOY_RELEASE_ZONE = 420;
 const bool INVERT_X = false;
-const bool INVERT_Y = false;
+const bool INVERT_Y = true;   // Ian's build: the stick's Y axis reads reversed
 
 unsigned long directionStartedAt = 0;
 unsigned long lastDirectionRepeatAt = 0;
@@ -3245,10 +3245,13 @@ bool initCamera(framesize_t size) {
 
   cameraInitialized = true;
   cameraFrameSize = size;
-  // These defaults are intentionally conservative. If the physical camera ends
-  // up upside down in the enclosure, set_vflip or set_hmirror can be changed here.
+  // The camera is mounted rotated 180 degrees in the enclosure, so the sensor mirrors and
+  // flips its output: frames arrive upright, and the preview, saved photos and scanner all
+  // use them as they come.
   sensor_t* sensor = esp_camera_sensor_get();
   if (sensor) {
+    sensor->set_hmirror(sensor, 1);
+    sensor->set_vflip(sensor, 1);
     sensor->set_brightness(sensor, 0);
     sensor->set_contrast(sensor, 1);
   }

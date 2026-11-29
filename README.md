@@ -18,8 +18,8 @@ Install a current release of GxEPD2. GDEY037T03 support was added in GxEPD2 1.6.
 |---|---|---:|---|
 | GND | GND | | Common ground |
 | +5V label | **3V3** | | Power the joystick from 3.3 V so VRx and VRy remain safe for the ESP32 |
-| VRx | D0 | GPIO1 | Analog X |
-| VRy | D1 | GPIO2 | Analog Y |
+| VRx | D1 | GPIO2 | Analog X |
+| VRy | D0 | GPIO1 | Analog Y (read inverted in firmware, `INVERT_Y`) |
 | SW | D2 | GPIO3 | Active low, select, deep sleep wake |
 
 ### E paper
@@ -35,7 +35,7 @@ Install a current release of GxEPD2. GDEY037T03 support was added in GxEPD2 1.6.
 | GND | GND | | Common ground |
 | RST, if present | D5 | GPIO6 | Change `EPD_RST` from `-1` to `D5` |
 
-The Sense microSD board shares D8, D9, and D10 with the display and uses GPIO21 as its own chip select. The camera uses the dedicated Sense expansion connector.
+The Sense microSD board shares D8, D9, and D10 with the display and uses GPIO21 as its own chip select. The camera uses the dedicated Sense expansion connector. The camera sits rotated 180 degrees in the enclosure, so the firmware turns on the sensor's horizontal mirror and vertical flip; images arrive upright.
 
 ### Battery percentage sensing
 
